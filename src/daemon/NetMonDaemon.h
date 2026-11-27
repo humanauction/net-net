@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <map>
 #include <thread>
+#include <condition_variable>
+#include <mutex>
 #include "../core/SessionManager.h"
 #include "../core/StatsAggregator.h"
 #include "../core/StatsPersistence.h"
@@ -28,6 +30,9 @@ public:
     void stop();
     void setRunning(bool value) { running_ = value; }
     bool isRunning() const { return running_.load(); }
+    // Returns the actual listening port. With api.port: 0 the OS assigns an
+    // ephemeral port, which is essential for concurrently running tests.
+    std::uint16_t apiPort() const noexcept { return api_port_.load(); }
     static void signalHandler(int signum);
     
 private:
@@ -45,6 +50,8 @@ private:
     
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> last_control_request_;
     const std::chrono::seconds control_rate_limit_{2};
+    std::condition_variable cleanup_cv_;
+    std::mutex cleanup_mutex_;
     mutable std::shared_mutex reload_mutex;
     mutable std::ofstream log_stream_;
     std::atomic<bool> running_{false};
@@ -54,7 +61,7 @@ private:
     std::thread api_thread_;
     std::string api_token_;
     std::string api_host_;
-    std::uint16_t api_port_;
+    std::atomic<std::uint16_t> api_port_{8082};
     std::string static_files_dir_;
     std::map<std::string, std::string> user_credentials_;
     std::unique_ptr<PcapAdapter> pcap_;

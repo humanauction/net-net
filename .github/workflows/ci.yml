@@ -76,11 +76,14 @@ jobs:
     - name: Run C++ tests
       run: |
         cd build
-        if [ "${{ runner.os }}" = "Linux" ]; then
-          ctest --output-on-failure --parallel $(nproc) --timeout 300 || (echo "Tests failed! Checking for core dumps..." && ls -la /cores/ && exit 1)
-        else
-          ctest --output-on-failure --parallel $(sysctl -n hw.ncpu) --timeout 300
-        fi
+        for run in 1 2 3; do
+          echo "Parallel CTest run ${run}/3"
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            ctest --output-on-failure --parallel $(nproc) --timeout 300 || (echo "Tests failed! Checking for core dumps..." && ls -la /cores/ && exit 1)
+          else
+            ctest --output-on-failure --parallel $(sysctl -n hw.ncpu) --timeout 300
+          fi
+        done
 
     - name: Kill stale daemon processes
       run: |
@@ -365,4 +368,3 @@ jobs:
         sudo pkill netnet-daemon || true
         sleep 1
 
-    

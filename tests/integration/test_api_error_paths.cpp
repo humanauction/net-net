@@ -2,6 +2,7 @@
 #include "daemon/NetMonDaemon.h"
 #include "httplib.h"
 #include <nlohmann/json.hpp>
+#include "support/daemon_test_support.h"
 
 class ApiErrorPathsTest : public ::testing::Test {
 protected:
@@ -13,7 +14,7 @@ protected:
     
     static void SetUpTestSuite() {
         test_host = "localhost";
-        test_port = 9997;
+        test_port = 0;
         api_token = "test-token";
         
         YAML::Node config;
@@ -24,7 +25,7 @@ protected:
         config["api"]["port"] = test_port;
         config["stats"]["window_size"] = 1;
         config["stats"]["history_depth"] = 2;
-        config["database"]["path"] = ":memory:";
+        config["database"]["path"] = netnet::test::uniqueTempPath("netnet-api-errors", ".db").string();
         config["logging"]["level"] = "error";
         
         YAML::Node user;
@@ -39,6 +40,11 @@ protected:
         bool daemon_ready = false;
         for (int i = 0; i < 20; ++i) {
             try {
+                test_port = daemon->apiPort();
+                if (test_port == 0) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    continue;
+                }
                 httplib::Client client(test_host, test_port);
                 client.set_read_timeout(2, 0);  // 2 seconds timeout
                 auto res = client.Get("/metrics?token=" + api_token);
@@ -97,7 +103,7 @@ protected:
 std::unique_ptr<NetMonDaemon> ApiErrorPathsTest::daemon = nullptr;
 std::thread ApiErrorPathsTest::daemon_thread;
 std::string ApiErrorPathsTest::test_host = "localhost";
-int ApiErrorPathsTest::test_port = 9997;
+int ApiErrorPathsTest::test_port = 0;
 std::string ApiErrorPathsTest::api_token = "test-token";
 
 TEST_F(ApiErrorPathsTest, Login_MissingUsername) {

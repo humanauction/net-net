@@ -7,6 +7,7 @@
 #include "httplib.h"
 #include <nlohmann/json.hpp>
 #include <filesystem>
+#include "support/daemon_test_support.h"
 
 
 using json = nlohmann::json;
@@ -36,10 +37,10 @@ protected:
         }
         config["stats"]["window_size"] = 1;
         config["stats"]["history_depth"] = 2;
-        config["database"]["path"] = ":memory:";
+        config["database"]["path"] = netnet::test::uniqueTempPath("netnet-daemon", ".db").string();
         config["api"]["token"] = "test-token-12345";
         config["api"]["host"] = "localhost";
-        config["api"]["port"] = 9999;
+        config["api"]["port"] = 0;
         config["api"]["session_expiry"] = 60;
         config["logging"]["level"] = "error";
         
@@ -52,7 +53,7 @@ protected:
     }
     // START DAEMON ONCE FOR ALL TESTS
     static void SetUpTestSuite() {
-        test_port = 9999;
+        test_port = 0;
         test_host = "localhost";
         api_token = "test-token-12345";
         test_username = "test_username";
@@ -66,6 +67,11 @@ protected:
         // Wait for daemon startup (only once)
         for (int i = 0; i < 10; ++i) {
             try {
+                test_port = daemon->apiPort();
+                if (test_port == 0) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    continue;
+                }
                 httplib::Client client(test_host, test_port);
                 client.set_read_timeout(1, 0);
                 auto res = client.Get("/metrics?token=" + api_token);
@@ -156,7 +162,7 @@ protected:
 // STATIC MEMBERS
 std::unique_ptr<NetMonDaemon> NetMonDaemonTest::daemon = nullptr;
 std::thread NetMonDaemonTest::daemon_thread;
-int NetMonDaemonTest::test_port = 9999;
+int NetMonDaemonTest::test_port = 0;
 std::string NetMonDaemonTest::test_host = "localhost";
 std::string NetMonDaemonTest::api_token = "test-token-12345";
 std::string NetMonDaemonTest::test_username = "test_username";
@@ -868,8 +874,8 @@ TEST_F(NetMonDaemonTest, AuthWithVeryLongToken) {
 
 // TEST: Config reload with file-based daemon (not in-memory)
 TEST(NetMonDaemonConfigTest, FileBasedDaemonCanReload) {
-    std::string config_path = "/tmp/test_daemon_reload_" + std::to_string(getpid()) + ".yaml";
-    std::string db_path = "/tmp/test_reload_db_" + std::to_string(getpid()) + ".db";
+    const auto config_path = netnet::test::uniqueTempPath("netnet-daemon-reload", ".yaml");
+    const auto db_path = netnet::test::uniqueTempPath("netnet-reload", ".db");
     
     std::ofstream ofs(config_path);
     // ofs << "interface:\n";
@@ -879,7 +885,7 @@ TEST(NetMonDaemonConfigTest, FileBasedDaemonCanReload) {
     ofs << "api:\n";
     ofs << "  token: test-token-123\n";
     ofs << "  host: localhost\n";
-    ofs << "  port: 9998\n";
+    ofs << "  port: 0\n";
     ofs << "stats:\n";
     ofs << "  window_size: 1\n";
     ofs << "  history_depth: 3\n";
@@ -900,7 +906,12 @@ TEST(NetMonDaemonConfigTest, FileBasedDaemonCanReload) {
     bool daemon_ready = false;
     for (int i = 0; i < 20; ++i) {
         try {
-            httplib::Client client("localhost", 9998);
+            const auto port = daemon->apiPort();
+            if (port == 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                continue;
+            }
+            httplib::Client client("localhost", port);
             client.set_read_timeout(2, 0);
             auto res = client.Get("/metrics?token=test-token-123");
             if (res && res->status == 200) {
@@ -916,14 +927,14 @@ TEST(NetMonDaemonConfigTest, FileBasedDaemonCanReload) {
         if (t.joinable()) t.join();
         std::filesystem::remove(config_path);
         std::filesystem::remove(db_path);
-        std::filesystem::remove(db_path + ".sessions");
+        std::filesystem::remove(db_path.string() + ".sessions");
         GTEST_SKIP() << "Daemon failed to start within timeout";
     }
     
     // WAIT FOR RATE LIMIT TO EXPIRE
     std::this_thread::sleep_for(std::chrono::seconds(6));
     
-    httplib::Client client("localhost", 9998);
+    httplib::Client client("localhost", daemon->apiPort());
     httplib::Headers headers = {
         {"Authorization", "Bearer test-token-123"}
     };
@@ -956,7 +967,7 @@ TEST(NetMonDaemonConfigTest, FileBasedDaemonCanReload) {
     // Cleanup files
     std::filesystem::remove(config_path);
     std::filesystem::remove(db_path);
-    std::filesystem::remove(db_path + ".sessions");
+    std::filesystem::remove(db_path.string() + ".sessions");
 }
 
 // Test: /metrics/history invalid parameters
@@ -1210,7 +1221,7 @@ TEST_F(NetMonDaemonTest, LoggingLevelFiltersMessages) {
 	// Create daemon with "error" log level
 	YAML::Node config = createTestConfigNode(true);
 	config["logging"]["level"] = "error";
-	config["api"]["port"] = 9997;  // Use different port to avoid conflicts
+	config["api"]["port"] = 0;
 	
 	// Construction should succeed without errors
 	EXPECT_NO_THROW({
@@ -1312,10 +1323,10 @@ TEST_F(NetMonDaemonTest, ReloadWithInvalidConfig) {
     auto token = loginUser(test_username, test_password);
     
     // Create a temporary file-based config
-    std::string temp_config = "/tmp/test_reload_invalid_" + std::to_string(getpid()) + ".yaml";
+    const auto temp_config = netnet::test::uniqueTempPath("netnet-invalid-reload", ".yaml");
     std::ofstream(temp_config) << "interface:\n  name: lo0\napi:\n  token: test\n";
     
-    std::string backup_path = temp_config + ".backup";
+    const auto backup_path = temp_config.string() + ".backup";
     std::filesystem::copy_file(temp_config, backup_path);
     
     // Corrupt config
@@ -1501,8 +1512,9 @@ TEST_F(NetMonDaemonTest, PortStatsAreSortedByBytes) {
 TEST_F(NetMonDaemonTest, LogToFileWhenConfigured) {
     // Create daemon with log file configured
     YAML::Node config = createTestConfigNode(true);
-    config["logging"]["file"] = "/tmp/netnet-test.log";
-    config["api"]["port"] = 9998;
+    const auto log_path = netnet::test::uniqueTempPath("netnet-log", ".log");
+    config["logging"]["file"] = log_path.string();
+    config["api"]["port"] = 0;
     
     EXPECT_NO_THROW({
         NetMonDaemon test_daemon(config, "test-log-file");
@@ -1510,14 +1522,14 @@ TEST_F(NetMonDaemonTest, LogToFileWhenConfigured) {
     });
     
     // Verify log file was created
-    EXPECT_TRUE(std::filesystem::exists("/tmp/netnet-test.log"));
-    std::filesystem::remove("/tmp/netnet-test.log");
+    EXPECT_TRUE(std::filesystem::exists(log_path));
+    std::filesystem::remove(log_path);
 }
 
 TEST_F(NetMonDaemonTest, LogLevelFilteringWorks) {
 	YAML::Node config = createTestConfigNode(true);
 	config["logging"]["level"] = "warn";
-	config["api"]["port"] = 9995;
+	config["api"]["port"] = 0;
 	
 	// Test log level configuration by observing daemon behavior
 	// The log level filtering is an internal implementation detail
@@ -1581,16 +1593,17 @@ class NetMonDaemonStopTest : public ::testing::Test {
 protected:
     std::unique_ptr<NetMonDaemon> daemon;
     std::thread daemon_thread;
+    int test_port = 0;
     
     void SetUp() override {
         YAML::Node config;
         config["offline"]["file"] = "tests/fixtures/icmp_sample.pcap";
         config["stats"]["window_size"] = 1;
         config["stats"]["history_depth"] = 2;
-        config["database"]["path"] = ":memory:";
+        config["database"]["path"] = netnet::test::uniqueTempPath("netnet-stop", ".db").string();
         config["api"]["token"] = "test-token-12345";
         config["api"]["host"] = "localhost";
-        config["api"]["port"] = 9996;  // Different port
+        config["api"]["port"] = 0;
         config["api"]["session_expiry"] = 60;
         config["logging"]["level"] = "error";
         
@@ -1601,7 +1614,12 @@ protected:
         bool daemon_ready = false;
         for (int i = 0; i < 10; ++i) {
             try {
-                httplib::Client client("localhost", 9996);
+                test_port = daemon->apiPort();
+                if (test_port == 0) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    continue;
+                }
+                httplib::Client client("localhost", test_port);
                 auto res = client.Get("/metrics?token=test-token-12345");
                 if (res && res->status == 200) {
                     daemon_ready = true;
@@ -1620,7 +1638,7 @@ protected:
 
 // STOP TESTS HERE
 TEST_F(NetMonDaemonStopTest, ControlStopEndpoint) {
-    httplib::Client client("localhost", 9996);
+    httplib::Client client("localhost", test_port);
     httplib::Headers headers = {
         {"Authorization", "Bearer test-token-12345"}
     };
@@ -1642,4 +1660,39 @@ TEST_F(NetMonDaemonStopTest, StopDaemonIsIdempotent) {
     EXPECT_NO_THROW({
         daemon->stop();
     });
+}
+
+TEST(NetMonDaemonPortIsolationTest, ConcurrentDaemonsReceiveDistinctEphemeralPorts) {
+    const auto make_config = []() {
+        YAML::Node config;
+        config["offline"]["file"] = "tests/fixtures/icmp_sample.pcap";
+        config["stats"]["window_size"] = 1;
+        config["stats"]["history_depth"] = 2;
+        config["database"]["path"] = netnet::test::uniqueTempPath("netnet-port-isolation", ".db").string();
+        config["api"]["token"] = "port-isolation-token";
+        config["api"]["host"] = "localhost";
+        config["api"]["port"] = 0;
+        config["logging"]["level"] = "error";
+        return config;
+    };
+
+    auto first = std::make_unique<NetMonDaemon>(make_config(), "port-isolation-first");
+    auto second = std::make_unique<NetMonDaemon>(make_config(), "port-isolation-second");
+    std::thread first_thread([&] { first->run(); });
+    std::thread second_thread([&] { second->run(); });
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while ((first->apiPort() == 0 || second->apiPort() == 0) &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    EXPECT_NE(first->apiPort(), 0);
+    EXPECT_NE(second->apiPort(), 0);
+    EXPECT_NE(first->apiPort(), second->apiPort());
+
+    first->stop();
+    second->stop();
+    if (first_thread.joinable()) first_thread.join();
+    if (second_thread.joinable()) second_thread.join();
 }

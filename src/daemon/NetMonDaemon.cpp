@@ -85,7 +85,7 @@ void NetMonDaemon::initializeFromConfig(const YAML::Node& config) {
     }
     api_token_ = config["api"]["token"].as<std::string>();
     api_host_ = config["api"]["host"] ? config["api"]["host"].as<std::string>() : "localhost";
-    api_port_ = config["api"]["port"] ? config["api"]["port"].as<uint16_t>() : 8082;
+    api_port_.store(config["api"]["port"] ? config["api"]["port"].as<uint16_t>() : 8082);
     // Parse static_files_dir with fallback logic
     if (config["api"]["static_files_dir"]) {
         static_files_dir_ = config["api"]["static_files_dir"].as<std::string>();
@@ -238,10 +238,17 @@ void NetMonDaemon::run() {
             auto next_midnight_tp = std::chrono::system_clock::from_time_t(std::mktime(&next_midnight));
             auto sleep_duration = next_midnight_tp - now;
             
-            // sleep until midnight, check every 60 seconds if daemon stops
+            // Sleep until midnight, but wake immediately when stop() signals
+            // the condition variable. A fixed one-minute sleep made daemon
+            // teardown slow and made parallel test failures hard to diagnose.
             auto sleep_minutes = std::chrono::duration_cast<std::chrono::minutes>(sleep_duration).count();
             for (int i = 0; i < sleep_minutes && running_.load(); ++i) {
-                std::this_thread::sleep_for(std::chrono::minutes(1));
+                std::unique_lock<std::mutex> lock(cleanup_mutex_);
+                if (cleanup_cv_.wait_for(lock, std::chrono::minutes(1), [this] {
+                        return !running_.load();
+                    })) {
+                    break;
+                }
             }
             if (!running_.load()) break;
 
@@ -786,12 +793,24 @@ void NetMonDaemon::setupApiRoutes() {
 }
 
 void NetMonDaemon::startServer() {
-    log("info", "Starting API server on " + api_host_ + ":" + std::to_string(api_port_));
+    const auto configured_port = api_port_.load();
+    log("info", "Starting API server on " + api_host_ + ":" + std::to_string(configured_port));
 
     setupApiRoutes();
 
+    // Bind before starting the serving thread. Port zero delegates allocation
+    // to the OS and removes the check-then-bind race in concurrent test runs.
+    int bound_port = configured_port;
+    const bool bound = configured_port == 0
+        ? ((bound_port = svr_.bind_to_any_port(api_host_)) > 0)
+        : svr_.bind_to_port(api_host_, configured_port);
+    if (!bound) {
+        throw std::runtime_error("API server failed to bind to " + api_host_ + ":" + std::to_string(configured_port));
+    }
+    api_port_.store(static_cast<std::uint16_t>(bound_port));
+
     api_thread_ = std::thread([this]() {
-        svr_.listen(api_host_, api_port_);
+        svr_.listen_after_bind();
     });
 
     // Await server response
@@ -801,11 +820,13 @@ void NetMonDaemon::startServer() {
         
         // Timeout after 5 seconds
         if (std::chrono::steady_clock::now() - start > std::chrono::seconds(5)) {
+            svr_.stop();
+            if (api_thread_.joinable()) api_thread_.join();
             throw std::runtime_error("API server failed to start within 5 seconds");
         }
     }
     
-    log("info", "API server is now listening");
+    log("info", "API server is now listening on port " + std::to_string(api_port_.load()));
 }
 
 void NetMonDaemon::stopServer() {
@@ -874,6 +895,7 @@ void NetMonDaemon::stop() {
     }
     
     log("info", "NetMonDaemon is stopping...");
+    cleanup_cv_.notify_all();
     if (pcap_) pcap_->stopCapture();
 }
 
