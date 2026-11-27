@@ -79,6 +79,11 @@ FetchContent_Declare(
     GIT_SHALLOW    TRUE
 )
 
+# Optional HTTP compression is not needed by the local sensor API. Disabling
+# zstd discovery prevents a mixed-architecture Homebrew installation from
+# becoming an accidental link dependency on macOS.
+set(HTTPLIB_USE_ZSTD_IF_AVAILABLE OFF CACHE BOOL "Disable optional zstd support" FORCE)
+
 FetchContent_Declare(
     cpp_httplib
     GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
@@ -374,6 +379,7 @@ target_include_directories(test_netmon_daemon
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/daemon
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
         ${CMAKE_CURRENT_SOURCE_DIR}/include/net-net/vendor
 )
 
@@ -460,6 +466,7 @@ target_include_directories(test_api_error_paths
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/daemon
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
         ${CMAKE_CURRENT_SOURCE_DIR}/include/net-net/vendor
 )
 
@@ -492,12 +499,8 @@ set_property(TEST test_netmon_daemon test_parser test_connection_tracker
     PROPERTY TIMEOUT 180)
 
 # ONLY serialize daemon tests (avoid port conflicts)
-set_tests_properties(test_netmon_daemon test_api_error_paths test_netmon_error_paths
-    PROPERTIES
-        # These suites bind the same test API port. A resource lock prevents
-        # collisions while preserving parallel execution for other tests.
-        RESOURCE_LOCK netnet-api
-)
+# Daemon tests bind OS-assigned ephemeral ports, so they may safely run in
+# parallel with other CTest processes as well as within this invocation.
 
 # Allow other tests to run in parallel
 set_tests_properties(test_parser test_connection_tracker test_stats_aggregator
