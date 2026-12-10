@@ -11,14 +11,14 @@ A high-performance, modular network monitoring daemon written in C++17 that capt
 
 **Key Features:**
 
-- 📊 Real-time bandwidth visualization (D3.js line charts)
-- 🔐 Secure session-based authentication with bcrypt
-- 🌐 Modern web dashboard with live updates
-- 📈 Protocol breakdown pie charts (TCP/UDP/OTHER)
-- 🔌 Active connection tracking and display
-- 🛡️ Privilege dropping for security
-- 📦 SQLite persistence for historical data
-- ⚡ Sub-second latency metrics
+- Real-time bandwidth visualization (D3.js line charts)
+- Secure session-based authentication with bcrypt
+- Modern web dashboard with live updates
+- Protocol breakdown pie charts (TCP/UDP/OTHER)
+- Active connection tracking and display
+- Privilege dropping for security
+- SQLite persistence for historical data
+- Sub-second latency metrics
 
 ---
 
@@ -58,22 +58,22 @@ open http://localhost:8082
 
 The project includes a comprehensive Makefile with the following targets:
 
-| Command | Description |
-| ------- | ----------- |
-| `make` | Build all binaries |
-| `make build` | Build the project |
-| `make rebuild` | Clean and rebuild |
-| `make demon` | Run daemon with live capture (requires sudo) |
-| `make demon-stop` | Stop running daemon |
-| `make demon-ol` | Run daemon with PCAP file replay |
-| `make test` | Run ALL tests (C++ + Python) |
-| `make test-cpp` | Run C++ tests only |
-| `make test-python` | Run Python integration tests only |
-| `make coverage` | Generate coverage report |
-| `make coverage-html` | Generate HTML coverage report |
-| `make clean` | Clean all build artifacts |
-| `make venv` | Set up Python virtual environment |
-| `make config-ci` | Generate CI config from template |
+| Command              | Description                                  |
+| -------------------- | -------------------------------------------- |
+| `make`               | Build all binaries                           |
+| `make build`         | Build the project                            |
+| `make rebuild`       | Clean and rebuild                            |
+| `make demon`         | Run daemon with live capture (requires sudo) |
+| `make demon-stop`    | Stop running daemon                          |
+| `make demon-ol`      | Run daemon with PCAP file replay             |
+| `make test`          | Run ALL tests (C++ + Python)                 |
+| `make test-cpp`      | Run C++ tests only                           |
+| `make test-python`   | Run Python integration tests only            |
+| `make coverage`      | Generate coverage report                     |
+| `make coverage-html` | Generate HTML coverage report                |
+| `make clean`         | Clean all build artifacts                    |
+| `make venv`          | Set up Python virtual environment            |
+| `make config-ci`     | Generate CI config from template             |
 
 ### Environment Variables
 
@@ -102,12 +102,12 @@ export NETNET_BPF_FILTER=""      # BPF filter (empty = capture all)
 ![Dashboard](docs/screenshots/dashboard.png)
 ![Dashboard](docs/screenshots/dashboard2.png)
 ![Dashboard](docs/screenshots/dashboard-responsive.png)
-*Real-time bandwidth monitoring with protocol breakdown and active connections*
+_Real-time bandwidth monitoring with protocol breakdown and active connections_
 
 ### Login Screen
 
 ![Login](docs/screenshots/login-PH.png)
-*Secure session-based authentication*
+_Secure session-based authentication_
 
 ---
 
@@ -207,39 +207,39 @@ Configuration uses YAML with environment variable substitution. The Makefile gen
 
 ```yaml
 interface:
-  name: "${NETNET_IFACE}"         # Network interface (e.g., en0, eth0)
-  promiscuous: true               # Capture all packets on segment
-  snaplen: 65535                  # Max bytes per packet
-  timeout_ms: 1000                # Read timeout
-  bpf_filter: "${NETNET_BPF_FILTER}"  # BPF filter (empty = all traffic)
+    name: "${NETNET_IFACE}" # Network interface (e.g., en0, eth0)
+    promiscuous: true # Capture all packets on segment
+    snaplen: 65535 # Max bytes per packet
+    timeout_ms: 1000 # Read timeout
+    bpf_filter: "${NETNET_BPF_FILTER}" # BPF filter (empty = all traffic)
 ```
 
 ### Offline Mode (PCAP Replay)
 
 ```yaml
 offline:
-  file: "/path/to/capture.pcap"   # Uncomment to replay PCAP file
+    file: "/path/to/capture.pcap" # Uncomment to replay PCAP file
 ```
 
 ### API Settings
 
 ```yaml
 api:
-  enabled: true
-  host: "0.0.0.0"                 # Listen address
-  port: 8082                      # Listen port
-  token: "your_secure_token"      # For /control endpoints
-  session_expiry: 3600            # Session timeout (seconds)
+    enabled: true
+    host: "0.0.0.0" # Listen address
+    port: 8082 # Listen port
+    token: "your_secure_token" # For /control endpoints
+    session_expiry: 3600 # Session timeout (seconds)
 ```
 
 ### User Credentials
 
 ```yaml
 users:
-  - username: "admin"
-    password: "$2a$12$..."        # bcrypt hash
-  - username: "user"
-    password: "$2a$12$..."
+    - username: "admin"
+      password: "$2a$12$..." # bcrypt hash
+    - username: "user"
+      password: "$2a$12$..."
 ```
 
 **Generate bcrypt hashes:**
@@ -252,42 +252,42 @@ python3 -c "import bcrypt; print(bcrypt.hashpw(b'yourpassword', bcrypt.gensalt()
 
 ```yaml
 tracking:
-  idle_timeout: 300               # Remove idle connections after N seconds
-  cleanup_interval: 60            # Cleanup check interval
+    idle_timeout: 300 # Remove idle connections after N seconds
+    cleanup_interval: 60 # Cleanup check interval
 ```
 
 ### Statistics
 
 ```yaml
 stats:
-  window_size: 60                 # Aggregation window (seconds)
-  history_depth: 24               # Number of windows to retain
+    window_size: 60 # Aggregation window (seconds)
+    history_depth: 24 # Number of windows to retain
 ```
 
 ### Database
 
 ```yaml
 database:
-  path: "/tmp/netnet.db"          # SQLite file path
-  retention_days: 7               # Data retention period
+    path: "/tmp/netnet.db" # SQLite file path
+    retention_days: 7 # Data retention period
 ```
 
 ### Privilege Drop (Security)
 
 ```yaml
 privilege:
-  drop: true
-  user: "${NETNET_USER}"
-  group: "${NETNET_GROUP}"
+    drop: true
+    user: "${NETNET_USER}"
+    group: "${NETNET_GROUP}"
 ```
 
 ### Logging
 
 ```yaml
 logging:
-  level: "debug"                  # debug, info, warn, error
-  file: ""                        # Empty = stdout
-  timestamps: true
+    level: "debug" # debug, info, warn, error
+    file: "" # Empty = stdout
+    timestamps: true
 ```
 
 ---
@@ -304,8 +304,8 @@ Authenticate user and receive session token.
 
 ```json
 {
-  "username": "admin",
-  "password": "adminpass"
+    "username": "admin",
+    "password": "adminpass"
 }
 ```
 
@@ -313,9 +313,9 @@ Authenticate user and receive session token.
 
 ```json
 {
-  "token": "550e8400-e29b-41d4-a716-446655440000",
-  "username": "admin",
-  "expires_in": 3600
+    "token": "550e8400-e29b-41d4-a716-446655440000",
+    "username": "admin",
+    "expires_in": 3600
 }
 ```
 
@@ -347,27 +347,27 @@ X-Session-Token: <token>
 
 ```json
 {
-  "timestamp": 1732656147000,
-  "window_start": 1732656140,
-  "total_bytes": 1048576,
-  "total_packets": 256,
-  "bytes_per_second": 104857,
-  "protocol_breakdown": {
-    "TCP": 900000,
-    "UDP": 148576,
-    "OTHER": 0
-  },
-  "active_flows": [
-    {
-      "src_ip": "192.168.1.100",
-      "src_port": 54321,
-      "dst_ip": "142.250.80.46",
-      "dst_port": 443,
-      "protocol": "TCP",
-      "bytes": 15360,
-      "packets": 45
-    }
-  ]
+    "timestamp": 1732656147000,
+    "window_start": 1732656140,
+    "total_bytes": 1048576,
+    "total_packets": 256,
+    "bytes_per_second": 104857,
+    "protocol_breakdown": {
+        "TCP": 900000,
+        "UDP": 148576,
+        "OTHER": 0
+    },
+    "active_flows": [
+        {
+            "src_ip": "192.168.1.100",
+            "src_port": 54321,
+            "dst_ip": "142.250.80.46",
+            "dst_port": 443,
+            "protocol": "TCP",
+            "bytes": 15360,
+            "packets": 45
+        }
+    ]
 }
 ```
 
