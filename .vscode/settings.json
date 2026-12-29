@@ -88,7 +88,7 @@
         "stack": "cpp",
         "shared_mutex": "cpp"
     },
-    "C_Cpp.default.compileCommands": "${workspaceFolder}/build/compile_commands.json",
+    "C_Cpp.default.compileCommands": "${workspaceFolder}/build/dev/compile_commands.json",
     "C_Cpp.default.defines": [
         "CMAKE_SOURCE_DIR=\"${workspaceFolder}\""
     ],

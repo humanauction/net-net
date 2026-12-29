@@ -285,10 +285,13 @@ privilege:
 
 ```yaml
 logging:
-    level: "debug" # debug, info, warn, error
+    level: "info" # debug, info, warn, error
+    format: "json" # json (structured JSON Lines) or text
     file: "" # Empty = stdout
-    timestamps: true
+    timestamps: true # Text format only; JSON always includes UTC timestamps
 ```
+
+JSON log records contain `timestamp`, `level`, `component`, and `message` fields. Passwords, API/session tokens, authorization headers, and packet payloads must not be logged. Debug packet messages omit endpoint addresses.
 
 ---
 

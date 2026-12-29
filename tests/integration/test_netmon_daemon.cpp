@@ -8,9 +8,69 @@
 #include <nlohmann/json.hpp>
 #include <filesystem>
 #include "support/daemon_test_support.h"
+#include <pcap/pcap.h>
+#include <algorithm>
+#include <array>
+#include <vector>
 
 
 using json = nlohmann::json;
+
+namespace {
+
+bool writePayloadPcap(const std::filesystem::path& path, const std::string& payload) {
+    pcap_t* dead = pcap_open_dead(DLT_EN10MB, 65535);
+    if (!dead) return false;
+
+    pcap_dumper_t* dumper = pcap_dump_open(dead, path.string().c_str());
+    if (!dumper) {
+        pcap_close(dead);
+        return false;
+    }
+
+    std::vector<uint8_t> packet(14 + 20 + 8 + payload.size(), 0);
+    packet[12] = 0x08;
+    packet[13] = 0x00;
+    packet[14] = 0x45;
+    const auto ip_length = static_cast<uint16_t>(20 + 8 + payload.size());
+    packet[16] = static_cast<uint8_t>(ip_length >> 8);
+    packet[17] = static_cast<uint8_t>(ip_length & 0xff);
+    packet[22] = 64;
+    packet[23] = 1; // ICMP
+    const std::array<uint8_t, 4> src_ip{192, 0, 2, 10};
+    const std::array<uint8_t, 4> dst_ip{198, 51, 100, 20};
+    std::copy(src_ip.begin(), src_ip.end(), packet.begin() + 26);
+    std::copy(dst_ip.begin(), dst_ip.end(), packet.begin() + 30);
+    packet[34] = 8; // ICMP echo request
+    std::copy(payload.begin(), payload.end(), packet.begin() + 42);
+
+    pcap_pkthdr header{};
+    header.ts.tv_sec = 1;
+    header.caplen = static_cast<bpf_u_int32>(packet.size());
+    header.len = header.caplen;
+    pcap_dump(reinterpret_cast<u_char*>(dumper), &header, packet.data());
+    pcap_dump_close(dumper);
+    pcap_close(dead);
+    return true;
+}
+
+std::vector<std::string> readLines(const std::filesystem::path& path) {
+    std::ifstream input(path);
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(input, line)) lines.push_back(line);
+    return lines;
+}
+
+void removeDatabaseArtifacts(const std::filesystem::path& database_path) {
+    const auto base = database_path.string();
+    for (const auto* suffix : {"", "-wal", "-shm", ".sessions", ".sessions-wal", ".sessions-shm"}) {
+        std::error_code error;
+        std::filesystem::remove(base + suffix, error);
+    }
+}
+
+} // namespace
 
 class NetMonDaemonTest : public ::testing::Test {
 protected:
@@ -50,6 +110,12 @@ protected:
         config["users"].push_back(user);
         
         return config;
+    }
+
+    static void emitLogForTest(NetMonDaemon& target,
+                               const std::string& level,
+                               const std::string& message) {
+        target.log(level, message);
     }
     // START DAEMON ONCE FOR ALL TESTS
     static void SetUpTestSuite() {
@@ -1510,33 +1576,132 @@ TEST_F(NetMonDaemonTest, PortStatsAreSortedByBytes) {
 // ============================================================
 
 TEST_F(NetMonDaemonTest, LogToFileWhenConfigured) {
-    // Create daemon with log file configured
     YAML::Node config = createTestConfigNode(true);
     const auto log_path = netnet::test::uniqueTempPath("netnet-log", ".log");
+    const auto db_path = netnet::test::uniqueTempPath("netnet-log", ".db");
+    config["database"]["path"] = db_path.string();
     config["logging"]["file"] = log_path.string();
+    config["logging"]["level"] = "debug";
+    config["logging"]["format"] = "json";
     config["api"]["port"] = 0;
-    
-    EXPECT_NO_THROW({
+
+    const std::string marker = "json-log-shape-marker";
+    {
         NetMonDaemon test_daemon(config, "test-log-file");
-        // test_daemon.log("info", "Test log message");
-    });
-    
-    // Verify log file was created
+        emitLogForTest(test_daemon, "info", marker + " quote=\" newline=\n");
+    }
+
     EXPECT_TRUE(std::filesystem::exists(log_path));
+    bool found_marker = false;
+    for (const auto& line : readLines(log_path)) {
+        ASSERT_FALSE(line.empty());
+        const auto record = json::parse(line);
+        EXPECT_TRUE(record.contains("timestamp"));
+        EXPECT_TRUE(record.contains("level"));
+        EXPECT_TRUE(record.contains("component"));
+        EXPECT_TRUE(record.contains("message"));
+        EXPECT_EQ(record["component"], "netnet-daemon");
+        EXPECT_TRUE(record["timestamp"].get<std::string>().ends_with('Z'));
+        if (record["message"].get<std::string>().find(marker) != std::string::npos) {
+            found_marker = true;
+            EXPECT_EQ(record["level"], "info");
+            EXPECT_EQ(record["message"], marker + " quote=\" newline=\n");
+        }
+    }
+    EXPECT_TRUE(found_marker);
     std::filesystem::remove(log_path);
+    removeDatabaseArtifacts(db_path);
 }
 
 TEST_F(NetMonDaemonTest, LogLevelFilteringWorks) {
-	YAML::Node config = createTestConfigNode(true);
-	config["logging"]["level"] = "warn";
-	config["api"]["port"] = 0;
-	
-	// Test log level configuration by observing daemon behavior
-	// The log level filtering is an internal implementation detail
-	EXPECT_NO_THROW({
-		NetMonDaemon test_daemon(config, "test-log-level");
-		// Daemon should start successfully with warn log level
-	});
+    YAML::Node config = createTestConfigNode(true);
+    const auto log_path = netnet::test::uniqueTempPath("netnet-filter", ".log");
+    const auto db_path = netnet::test::uniqueTempPath("netnet-filter", ".db");
+    config["database"]["path"] = db_path.string();
+    config["logging"]["level"] = "warn";
+    config["logging"]["format"] = "json";
+    config["logging"]["file"] = log_path.string();
+
+    {
+        NetMonDaemon test_daemon(config, "test-log-level");
+        emitLogForTest(test_daemon, "debug", "filtered-debug-marker");
+        emitLogForTest(test_daemon, "info", "filtered-info-marker");
+        emitLogForTest(test_daemon, "warn", "visible-warn-marker");
+        emitLogForTest(test_daemon, "error", "visible-error-marker");
+    }
+
+    const auto lines = readLines(log_path);
+    std::string all_logs;
+    for (const auto& line : lines) {
+        const auto record = json::parse(line);
+        const auto level = record["level"].get<std::string>();
+        EXPECT_TRUE(level == "warn" || level == "error");
+        all_logs += line;
+    }
+    EXPECT_EQ(all_logs.find("filtered-debug-marker"), std::string::npos);
+    EXPECT_EQ(all_logs.find("filtered-info-marker"), std::string::npos);
+    EXPECT_NE(all_logs.find("visible-warn-marker"), std::string::npos);
+    EXPECT_NE(all_logs.find("visible-error-marker"), std::string::npos);
+    std::filesystem::remove(log_path);
+    removeDatabaseArtifacts(db_path);
+}
+
+TEST_F(NetMonDaemonTest, PacketDebugLogsOmitPayloadEndpointsAndCredentials) {
+    const auto pcap_path = netnet::test::uniqueTempPath("netnet-logging-payload", ".pcap");
+    const auto log_path = netnet::test::uniqueTempPath("netnet-logging-payload", ".log");
+    const auto db_path = netnet::test::uniqueTempPath("netnet-logging-payload", ".db");
+    const std::string payload_marker = "PAYLOAD-SECRET-MARKER-DO-NOT-LOG";
+    const std::string token_marker = "API-TOKEN-MARKER-DO-NOT-LOG";
+    const std::string password_marker = "PASSWORD-MARKER-DO-NOT-LOG";
+    ASSERT_TRUE(writePayloadPcap(pcap_path, payload_marker));
+
+    YAML::Node config = createTestConfigNode(true);
+    config["offline"]["file"] = pcap_path.string();
+    config["database"]["path"] = db_path.string();
+    config["api"]["token"] = token_marker;
+    config["logging"]["level"] = "debug";
+    config["logging"]["format"] = "json";
+    config["logging"]["file"] = log_path.string();
+    config["users"][0]["password"] = password_marker;
+
+    auto test_daemon = std::make_unique<NetMonDaemon>(config, "test-log-redaction");
+    std::thread test_thread([&] { test_daemon->run(); });
+
+    const std::string capture_complete = "Offline mode: forced stats window persisted after capture.";
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    bool capture_finished = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        for (const auto& line : readLines(log_path)) {
+            if (line.find(capture_complete) != std::string::npos) {
+                capture_finished = true;
+                break;
+            }
+        }
+        if (capture_finished) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    test_daemon->stop();
+    if (test_thread.joinable()) test_thread.join();
+    test_daemon.reset();
+
+    ASSERT_TRUE(capture_finished);
+    std::string all_logs;
+    for (const auto& line : readLines(log_path)) {
+        const auto record = json::parse(line);
+        EXPECT_EQ(record["component"], "netnet-daemon");
+        all_logs += line;
+    }
+    EXPECT_NE(all_logs.find("Packet parsed and ingested"), std::string::npos);
+    EXPECT_EQ(all_logs.find(payload_marker), std::string::npos);
+    EXPECT_EQ(all_logs.find(token_marker), std::string::npos);
+    EXPECT_EQ(all_logs.find(password_marker), std::string::npos);
+    EXPECT_EQ(all_logs.find("192.0.2.10"), std::string::npos);
+    EXPECT_EQ(all_logs.find("198.51.100.20"), std::string::npos);
+
+    std::filesystem::remove(pcap_path);
+    std::filesystem::remove(log_path);
+    removeDatabaseArtifacts(db_path);
 }
 
 // ============================================================
