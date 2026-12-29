@@ -1,4 +1,5 @@
 #include "NetMonDaemon.h"
+#include <algorithm>
 #include <iostream>
 #include <iomanip>
 #include <yaml-cpp/yaml.h>
@@ -8,6 +9,8 @@
 #include "httplib.h"
 #include <sstream>
 #include <csignal>
+#include <ctime>
+#include <cctype>
 #include "net/PcapAdapter.h"
 #include "core/Parser.h"
 #include <unistd.h>
@@ -30,7 +33,6 @@
 NetMonDaemon::NetMonDaemon(const YAML::Node& config, const std::string& config_name)
     : config_path_(""), config_name_(config_name), running_(false)  // INITIALIZE config_name_
 {
-    log("info", "Loading configuration from memory: " + config_name);
     initializeFromConfig(config);
 }
 
@@ -38,8 +40,6 @@ NetMonDaemon::NetMonDaemon(const YAML::Node& config, const std::string& config_n
 NetMonDaemon::NetMonDaemon(const std::string& config_path)
     : config_path_(config_path), config_name_(""), running_(false)  // INITIALIZE config_name_ (empty for file-based)
 {
-    log("info", "Loading configuration from: " + config_path);
-    
     YAML::Node config;
     try {
         config = YAML::LoadFile(config_path_);
@@ -70,6 +70,12 @@ void NetMonDaemon::initializeFromConfig(const YAML::Node& config) {
     if (config["logging"]) {
         log_level_ = config["logging"]["level"] ? config["logging"]["level"].as<std::string>() : "info";
         log_file_ = config["logging"]["file"] ? config["logging"]["file"].as<std::string>() : "";
+        log_format_ = config["logging"]["format"] ? config["logging"]["format"].as<std::string>() : "json";
+        std::transform(log_format_.begin(), log_format_.end(), log_format_.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (log_format_ != "json" && log_format_ != "text") {
+            throw std::runtime_error("Invalid logging.format; expected 'json' or 'text'");
+        }
         log_timestamps_ = config["logging"]["timestamps"] ? config["logging"]["timestamps"].as<bool>() : true;
         if (!log_file_.empty()) {
             log_stream_.open(log_file_, std::ios::app);
@@ -211,9 +217,8 @@ void NetMonDaemon::run() {
             pcap_->startCapture([this](const PacketMeta& meta, const uint8_t* data, size_t len) {
                 ParsedPacket pkt;
                 if (parsePacket(data, len, meta, pkt)) {
-                    std::cerr << "[DEBUG] Parsed packet: " << pkt.network.src_ip << " -> " << pkt.network.dst_ip << std::endl;
                     aggregator_->ingest(pkt);
-                    std::cerr << "[DEBUG] Ingested packet at " << pkt.meta.timestamp.time_since_epoch().count() << std::endl;
+                    log("debug", "Packet parsed and ingested");
                 }
             });
         } catch (const std::exception& ex) {
@@ -904,19 +909,48 @@ void NetMonDaemon::logAuthFailure(const httplib::Request& req) const {
 }
 
 void NetMonDaemon::log(const std::string& level, const std::string& msg) const {
-    if (shouldLog(level)) {
-        std::ostringstream oss;
+    if (!shouldLog(level)) return;
+
+    std::lock_guard<std::mutex> lock(log_mutex_);
+    std::ostringstream output;
+
+    if (log_format_ == "json") {
+        const auto now = std::chrono::system_clock::now();
+        const auto epoch_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            now.time_since_epoch()).count();
+        const auto seconds = std::chrono::system_clock::to_time_t(now);
+        std::tm utc_tm{};
+        gmtime_r(&seconds, &utc_tm);
+
+        std::ostringstream timestamp;
+        timestamp << std::put_time(&utc_tm, "%Y-%m-%dT%H:%M:%S")
+                  << '.' << std::setw(3) << std::setfill('0')
+                  << (epoch_ms % 1000) << 'Z';
+
+        nlohmann::json record = {
+            {"timestamp", timestamp.str()},
+            {"level", level},
+            {"component", "netnet-daemon"},
+            {"message", msg}
+        };
+        output << record.dump() << '\n';
+    } else {
         if (log_timestamps_) {
-            auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-            oss << "[" << std::put_time(std::localtime(&now), "%F %T") << "] ";
+            const auto now = std::chrono::system_clock::now();
+            const auto seconds = std::chrono::system_clock::to_time_t(now);
+            std::tm utc_tm{};
+            gmtime_r(&seconds, &utc_tm);
+            output << '[' << std::put_time(&utc_tm, "%Y-%m-%dT%H:%M:%SZ") << "] ";
         }
-        oss << "[" << level << "] " << msg << std::endl;
-        if (log_stream_.is_open()) {
-            log_stream_ << oss.str();
-            log_stream_.flush();
-        } else {
-            std::cout << oss.str();
-        }
+        output << '[' << level << "] " << msg << '\n';
+    }
+
+    if (log_stream_.is_open()) {
+        log_stream_ << output.str();
+        log_stream_.flush();
+    } else {
+        std::cout << output.str();
+        std::cout.flush();
     }
 }
 
@@ -924,8 +958,15 @@ bool NetMonDaemon::shouldLog(const std::string& level) const {
     static const std::map<std::string, int> levels = {
         {"debug", 0}, {"info", 1}, {"warn", 2}, {"error", 3}
     };
-    int configured = levels.count(log_level_) ? levels.at(log_level_) : 1;
-    int current = levels.count(level) ? levels.at(level) : 1;
+    auto normalize = [](std::string value) {
+        std::transform(value.begin(), value.end(), value.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return value;
+    };
+    const auto configured_level = normalize(log_level_);
+    const auto current_level = normalize(level);
+    int configured = levels.count(configured_level) ? levels.at(configured_level) : 1;
+    int current = levels.count(current_level) ? levels.at(current_level) : 1;
     return current >= configured;
 }
 
@@ -951,6 +992,6 @@ std::string NetMonDaemon::getServiceName(uint16_t port) {
 std::atomic<bool> NetMonDaemon::running_signal_{true};
 
 void NetMonDaemon::signalHandler(int signum) {
-    std::cout << "\n[INFO] Signal (" << signum << ") received. Shutting down..." << std::endl;
+    (void)signum;
     running_signal_ = false;
 }

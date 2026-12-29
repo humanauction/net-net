@@ -90,10 +90,12 @@ api:
 # Logging
 logging:
     # Log level: debug, info, warn, error
-    level: debug
+    level: info
+    # Output format: json (one structured record per line) or text
+    format: json
     # Log file path (empty = stdout only)
     file: ""
-    # Include timestamps
+    # Used by the text format; JSON always includes an RFC 3339 UTC timestamp
     timestamps: true
 
 # Security

@@ -54,6 +54,7 @@ private:
     std::mutex cleanup_mutex_;
     mutable std::shared_mutex reload_mutex;
     mutable std::ofstream log_stream_;
+    mutable std::mutex log_mutex_;
     std::atomic<bool> running_{false};
     static std::atomic<bool> running_signal_;
     std::string config_path_;
@@ -71,6 +72,7 @@ private:
     httplib::Server svr_;
     std::string log_file_;
     std::string log_level_;
+    std::string log_format_ = "json";
     bool log_timestamps_ = true;
     std::unique_ptr<SessionManager> session_manager_;
     int session_expiry_ = 3600;
