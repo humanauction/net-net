@@ -132,6 +132,41 @@ Authorization: Bearer <api_token>
 
 ---
 
+### `GET /metrics/history`
+
+Return saved aggregation windows in the requested epoch-second range. `start` and `end` are inclusive Unix timestamps; `limit` bounds the number of windows returned. Windows with no flow records are included with zero totals and an empty protocol breakdown.
+
+**Headers:** Same authentication as `GET /metrics`.
+
+**Query parameters:**
+
+```text
+start=1732185000&end=1732188600&limit=100
+```
+
+**Response (200 OK):**
+
+```json
+{
+  "start": 1732185000,
+  "end": 1732188600,
+  "count": 1,
+  "windows": [
+    {
+      "timestamp": 1732185060,
+      "window_start": 1732185060,
+      "total_bytes": 0,
+      "total_packets": 0,
+      "bytes_per_second": 0,
+      "protocol_breakdown": {},
+      "active_flows": []
+    }
+  ]
+}
+```
+
+---
+
 ### `POST /control/start`
 
 Start packet capture (if stopped).

@@ -12,7 +12,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-22.04, macos-15-intel]
+        os: [ubuntu-22.04, macos-26]
 
     steps:
     - name: Checkout code
@@ -36,16 +36,11 @@ jobs:
         cmake -S /tmp/googletest -B /tmp/googletest/build -DBUILD_GMOCK=OFF
         sudo cmake --build /tmp/googletest/build --target install
         sudo ldconfig
-        cd /tmp
-        git clone https://github.com/yhirose/cpp-httplib.git
-        cd cpp-httplib
-        sudo cp httplib.h /usr/local/include/
-
     - name: Install dependencies (macOS)
       if: runner.os == 'macOS'
       run: |
         export HOMEBREW_NO_AUTO_UPDATE=1
-        brew install --formula cmake libpcap yaml-cpp nlohmann-json cpp-httplib openssl sqlite3 googletest libxcrypt
+        brew install --formula cmake libpcap yaml-cpp nlohmann-json openssl sqlite3 googletest
     
     - name: Set libxcrypt environment variables (Linux)
       if: runner.os == 'Linux'
@@ -76,14 +71,11 @@ jobs:
     - name: Run C++ tests
       run: |
         cd build
-        for run in 1 2 3; do
-          echo "Parallel CTest run ${run}/3"
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            ctest --output-on-failure --parallel $(nproc) --timeout 300 || (echo "Tests failed! Checking for core dumps..." && ls -la /cores/ && exit 1)
-          else
-            ctest --output-on-failure --parallel $(sysctl -n hw.ncpu) --timeout 300
-          fi
-        done
+        if [ "${{ runner.os }}" = "Linux" ]; then
+          ctest --output-on-failure --parallel $(nproc) --timeout 300
+        else
+          ctest --output-on-failure --parallel $(sysctl -n hw.ncpu) --timeout 300
+        fi
 
     - name: Kill stale daemon processes
       run: |
@@ -98,7 +90,7 @@ jobs:
     - name: Install Python dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install pytest requests pyyaml bcrypt
+        pip install -r requirements.txt
 
     - name: Set interface and privilege env variable
       run: |
@@ -225,21 +217,15 @@ jobs:
         sudo cmake --build /tmp/googletest/build --target install
         sudo ldconfig
 
-        cd /tmp
-        git clone --depth 1 https://github.com/yhirose/cpp-httplib.git
-        cd cpp-httplib
-        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-        sudo cmake --build build --target install
-
     - name: Set up Python
       uses: actions/setup-python@v5
       with:
         python-version: '3.13'
 
-    - name: Install gcovr
+    - name: Install Python dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install gcovr
+        pip install -r requirements.txt
 
     - name: Configure CMake with coverage
       run: |
@@ -252,7 +238,6 @@ jobs:
 
     - name: Generate test PCAP file
       run: |
-        pip install scapy
         python make_icmp_pcap.py
         ls -lh tests/fixtures/icmp_sample.pcap
     
@@ -302,11 +287,6 @@ jobs:
           --xml-pretty --xml coverage.xml \
           --print-summary \
           --sort-uncovered
-
-    - name: Install Python dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -r requirements.txt
 
     - name: Set interface env for CI
       run: |

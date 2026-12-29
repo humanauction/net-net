@@ -5,6 +5,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 
 namespace fs = std::filesystem;
@@ -62,6 +63,7 @@ TEST(StatsPersistenceTest, SaveAndLoadSingleWindowRoundTrip) {
 
     AggregatedStats in;
     in.window_start = std::chrono::system_clock::time_point{std::chrono::seconds{1700000000}};
+    in.window_size = std::chrono::seconds(30);
 
     FlowStats fs1;
     fs1.pkts_c2s = 3;
@@ -79,6 +81,7 @@ TEST(StatsPersistenceTest, SaveAndLoadSingleWindowRoundTrip) {
 
     const auto& loaded = out[0];
     EXPECT_EQ(to_epoch_seconds(loaded.window_start), 1700000000);
+    EXPECT_EQ(loaded.window_size, std::chrono::seconds(30));
 
     ASSERT_EQ(loaded.flows.size(), 1u);
     auto it = loaded.flows.find(k1);
@@ -128,15 +131,24 @@ TEST(StatsPersistenceTest, LoadHistoryMaxWindowsWorksWhenOneFlowPerWindow) {
     fs::remove(db_path, ec);
 }
 
-// TEST Save window with no flows does not crash
-TEST(StatsPersistenceTest, SaveWindowWithNoFlowsDoesNotCrash) {
+TEST(StatsPersistenceTest, EmptyWindowRoundTrips) {
     const fs::path db_path = unique_temp_path("netnet-stats-empty") += ".sqlite";
     StatsPersistence sp(db_path.string());
 
     AggregatedStats empty;
     empty.window_start = std::chrono::system_clock::time_point{std::chrono::seconds{1700000000}};
+    empty.window_size = std::chrono::seconds(60);
 
     ASSERT_NO_THROW(sp.saveWindow(empty));
+    const auto loaded = sp.loadHistory(10);
+    ASSERT_EQ(loaded.size(), 1u);
+    EXPECT_TRUE(loaded.front().flows.empty());
+    EXPECT_EQ(loaded.front().window_size, std::chrono::seconds(60));
+
+    const auto ranged = sp.loadHistoryRange(1700000000, 1700000000, 10);
+    ASSERT_EQ(ranged.size(), 1u);
+    EXPECT_TRUE(ranged.front().flows.empty());
+    EXPECT_EQ(ranged.front().total_bytes, 0u);
 
     std::error_code ec;
     fs::remove(db_path, ec);
@@ -219,8 +231,7 @@ TEST(StatsPersistenceTest, ConstructorThrowsOnCorruptedDatabase) {
     fs::remove(db_path, ec);
 }
 
-// TEST: saveWindow with duplicate window_start timestamps
-TEST(StatsPersistenceTest, SaveWindowAllowsDuplicateTimestamps) {
+TEST(StatsPersistenceTest, SavingSameWindowReplacesItAtomically) {
     const fs::path db_path = unique_temp_path("netnet-stats-dup") += ".sqlite";
     StatsPersistence sp(db_path.string());
     
@@ -229,18 +240,105 @@ TEST(StatsPersistenceTest, SaveWindowAllowsDuplicateTimestamps) {
     // Save two windows with same timestamp but different flows
     AggregatedStats w1;
     w1.window_start = same_time;
+    w1.window_size = std::chrono::seconds(60);
     w1.flows.emplace(make_key("eth0", 6, "1.1.1.1", 80, "2.2.2.2", 443), FlowStats{});
     sp.saveWindow(w1);
     
     AggregatedStats w2;
     w2.window_start = same_time;
+    w2.window_size = std::chrono::seconds(60);
     w2.flows.emplace(make_key("eth0", 6, "3.3.3.3", 80, "4.4.4.4", 443), FlowStats{});
     
-    EXPECT_NO_THROW(sp.saveWindow(w2));
+    ASSERT_NO_THROW(sp.saveWindow(w2));
     
     auto loaded = sp.loadHistory(10);
-    EXPECT_GE(loaded.size(), 1);  // At least one window should be present
+    ASSERT_EQ(loaded.size(), 1u);
+    ASSERT_EQ(loaded.front().flows.size(), 1u);
+    EXPECT_NE(
+        loaded.front().flows.find(make_key("eth0", 6, "3.3.3.3", 80, "4.4.4.4", 443)),
+        loaded.front().flows.end());
     
+    std::error_code ec;
+    fs::remove(db_path, ec);
+}
+
+TEST(StatsPersistenceTest, MigratesExistingFlowRowsIntoWindowHistory) {
+    const fs::path db_path = unique_temp_path("netnet-stats-migration") += ".sqlite";
+    sqlite3* legacy_db = nullptr;
+    ASSERT_EQ(sqlite3_open(db_path.string().c_str(), &legacy_db), SQLITE_OK);
+    const char* legacy_schema = R"(
+        CREATE TABLE agg_stats (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            window_start INTEGER NOT NULL,
+            iface TEXT NOT NULL,
+            protocol INTEGER NOT NULL,
+            src_ip TEXT NOT NULL,
+            src_port INTEGER NOT NULL,
+            dst_ip TEXT NOT NULL,
+            dst_port INTEGER NOT NULL,
+            pkts_c2s INTEGER DEFAULT 0,
+            pkts_s2c INTEGER DEFAULT 0,
+            bytes_c2s INTEGER DEFAULT 0,
+            bytes_s2c INTEGER DEFAULT 0
+        );
+        INSERT INTO agg_stats(window_start, iface, protocol, src_ip, src_port, dst_ip, dst_port,
+                              pkts_c2s, pkts_s2c, bytes_c2s, bytes_s2c)
+        VALUES (1700000000, 'eth0', 6, '10.0.0.1', 1234, '10.0.0.2', 80, 2, 1, 120, 60);
+    )";
+    ASSERT_EQ(sqlite3_exec(legacy_db, legacy_schema, nullptr, nullptr, nullptr), SQLITE_OK);
+    ASSERT_EQ(sqlite3_close(legacy_db), SQLITE_OK);
+
+    {
+        StatsPersistence persistence(db_path.string());
+        const auto history = persistence.loadHistory(10);
+        ASSERT_EQ(history.size(), 1u);
+        EXPECT_EQ(to_epoch_seconds(history.front().window_start), 1700000000);
+        EXPECT_EQ(history.front().window_size, std::chrono::seconds::zero());
+        ASSERT_EQ(history.front().flows.size(), 1u);
+        EXPECT_EQ(history.front().total_packets, 3u);
+        EXPECT_EQ(history.front().total_bytes, 180u);
+    }
+
+    std::error_code ec;
+    fs::remove(db_path, ec);
+}
+
+TEST(StatsPersistenceTest, FailedFlowInsertRollsBackWindowReplacement) {
+    const fs::path db_path = unique_temp_path("netnet-stats-rollback") += ".sqlite";
+    StatsPersistence persistence(db_path.string());
+
+    const auto window_start =
+        std::chrono::system_clock::time_point{std::chrono::seconds{1700000000}};
+    const FlowKey old_key = make_key("eth0", 6, "1.1.1.1", 80, "2.2.2.2", 443);
+    AggregatedStats original;
+    original.window_start = window_start;
+    original.window_size = std::chrono::seconds(60);
+    original.flows.emplace(old_key, FlowStats{});
+    persistence.saveWindow(original);
+
+    sqlite3* trigger_db = nullptr;
+    ASSERT_EQ(sqlite3_open(db_path.string().c_str(), &trigger_db), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(
+        trigger_db,
+        "CREATE TRIGGER reject_test_flow BEFORE INSERT ON agg_stats "
+        "WHEN NEW.src_ip = '3.3.3.3' BEGIN SELECT RAISE(ABORT, 'rejected'); END;",
+        nullptr,
+        nullptr,
+        nullptr), SQLITE_OK);
+    ASSERT_EQ(sqlite3_close(trigger_db), SQLITE_OK);
+
+    AggregatedStats replacement;
+    replacement.window_start = window_start;
+    replacement.window_size = std::chrono::seconds(60);
+    replacement.flows.emplace(
+        make_key("eth0", 6, "3.3.3.3", 80, "4.4.4.4", 443), FlowStats{});
+    EXPECT_THROW(persistence.saveWindow(replacement), std::runtime_error);
+
+    const auto history = persistence.loadHistory(10);
+    ASSERT_EQ(history.size(), 1u);
+    ASSERT_EQ(history.front().flows.size(), 1u);
+    EXPECT_NE(history.front().flows.find(old_key), history.front().flows.end());
+
     std::error_code ec;
     fs::remove(db_path, ec);
 }

@@ -55,6 +55,7 @@ Build a production-like, Linux-first sensor that can be developed on macOS. The 
 | ------------------------------ | ---------------------------------------------------------------------------- | --------------------------------------------------------- |
 | Telemetry exporter interface   | Batch metadata/events with bounded durable spool and backoff                 | Offline/receiver failure tests; loss and retry counters   |
 | Mutual TLS transport           | Per-sensor identity, certificate rotation, hostname verification             | Local test CA integration test and rotation runbook       |
+| Central database upgrade      | Move long-term telemetry/history from sensor-local SQLite to central PostgreSQL via authenticated batches over verified TLS. Keep a bounded durable SQLite spool with retry/backoff for outages; migrate session storage separately. | End-to-end tests cover migration/replay, receiver outage and recovery, bounded queue/drop metrics, and PostgreSQL schema upgrades; document telemetry sensitivity, retention, access, encryption, and deletion |
 | Retention and integrity policy | Configurable local retention; protected transit/storage; evidence sequencing | Documented defaults, UTC/NTP health signal, deletion test |
 | Sensor configuration lifecycle | Schema validation, redacted config audit, safe reload/rollback               | Invalid config never changes running capture state        |
 

@@ -259,24 +259,79 @@ TEST(StatsAggregatorTest, TcpStateTransitionsSynAckFin) {
     // SYN sets NEW
     agg.ingest(make_packet("eth0", "10.0.0.1", 1111, "10.0.0.2", 2222, /*tcp*/6, /*SYN*/0x02, 60, 1));
     {
-        auto it = agg.currentStats().flows.find(key);
-        ASSERT_NE(it, agg.currentStats().flows.end());
+        const auto current = agg.currentStats();
+        auto it = current.flows.find(key);
+        ASSERT_NE(it, current.flows.end());
         EXPECT_EQ(it->second.state, FlowStats::NEW);
     }
 
     // ACK should move NEW -> ESTABLISHED
     agg.ingest(make_packet("eth0", "10.0.0.1", 1111, "10.0.0.2", 2222, /*tcp*/6, /*ACK*/0x10, 60, 2));
     {
-        auto it = agg.currentStats().flows.find(key);
-        ASSERT_NE(it, agg.currentStats().flows.end());
+        const auto current = agg.currentStats();
+        auto it = current.flows.find(key);
+        ASSERT_NE(it, current.flows.end());
         EXPECT_EQ(it->second.state, FlowStats::ESTABLISHED);
     }
 
     // FIN sets CLOSING
     agg.ingest(make_packet("eth0", "10.0.0.1", 1111, "10.0.0.2", 2222, /*tcp*/6, /*FIN*/0x01, 60, 3));
     {
-        auto it = agg.currentStats().flows.find(key);
-        ASSERT_NE(it, agg.currentStats().flows.end());
+        const auto current = agg.currentStats();
+        auto it = current.flows.find(key);
+        ASSERT_NE(it, current.flows.end());
         EXPECT_EQ(it->second.state, FlowStats::CLOSING);
     }
+}
+
+TEST(StatsAggregatorTest, AdvancesOnlyAtElapsedWindowBoundaries) {
+    using WallClock = std::chrono::system_clock;
+    using MonotonicClock = std::chrono::steady_clock;
+    const auto start = WallClock::time_point(std::chrono::seconds(1000));
+    const auto steady_start = MonotonicClock::time_point(std::chrono::seconds(50));
+    StatsAggregator agg(std::chrono::seconds(2), 4, start, steady_start);
+
+    agg.ingest(make_packet(
+        "eth0", "10.0.0.1", 1234, "10.0.0.2", 80, 6, 0x10, 60, 1001));
+
+    EXPECT_FALSE(agg.advanceWindow(steady_start + std::chrono::milliseconds(1999)));
+
+    auto completed = agg.advanceWindow(steady_start + std::chrono::seconds(2));
+    ASSERT_TRUE(completed.has_value());
+    EXPECT_EQ(completed->window_start, start);
+    EXPECT_EQ(completed->window_size, std::chrono::seconds(2));
+    EXPECT_EQ(completed->total_packets, 1u);
+    EXPECT_EQ(agg.currentStats().window_start, start + std::chrono::seconds(2));
+
+    auto missed_window = agg.advanceWindow(steady_start + std::chrono::seconds(6));
+    ASSERT_TRUE(missed_window.has_value());
+    EXPECT_TRUE(missed_window->flows.empty());
+    EXPECT_EQ(missed_window->window_start, start + std::chrono::seconds(2));
+
+    auto next_missed_window = agg.advanceWindow(steady_start + std::chrono::seconds(6));
+    ASSERT_TRUE(next_missed_window.has_value());
+    EXPECT_TRUE(next_missed_window->flows.empty());
+    EXPECT_EQ(next_missed_window->window_start, start + std::chrono::seconds(4));
+    EXPECT_FALSE(agg.advanceWindow(steady_start + std::chrono::seconds(6)));
+}
+
+TEST(StatsAggregatorTest, RejectsInvalidWindowConfiguration) {
+    EXPECT_THROW(
+        StatsAggregator(std::chrono::seconds::zero(), 1),
+        std::invalid_argument);
+    EXPECT_THROW(
+        StatsAggregator(std::chrono::seconds(1), 0),
+        std::invalid_argument);
+}
+
+TEST(StatsAggregatorTest, CurrentStatsSnapshotIsIndependentOfLaterIngestion) {
+    StatsAggregator agg(std::chrono::seconds(1), 2);
+    agg.ingest(make_packet("eth0", "10.0.0.1", 1234, "10.0.0.2", 80, 6, 0, 60, 1));
+
+    const AggregatedStats snapshot = agg.currentStats();
+    agg.ingest(make_packet("eth0", "10.0.0.1", 1234, "10.0.0.2", 80, 6, 0, 40, 2));
+
+    EXPECT_EQ(snapshot.total_packets, 1u);
+    EXPECT_EQ(snapshot.total_bytes, 60u);
+    EXPECT_EQ(agg.currentStats().total_packets, 2u);
 }

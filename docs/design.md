@@ -36,9 +36,9 @@ Parser: converts raw frames into ParsedPacket objects.
 
 ConnectionTracker: maintains active flows and states.
 
-StatsAggregator: computes rolling metrics per interface/protocol.
+StatsAggregator: computes rolling metrics per interface/protocol and keeps a bounded in-memory window history.
 
-Persistence: optional SQLite store for historical queries.
+Persistence: SQLite stores completed-window metadata and per-flow counters for historical queries, including windows with no flows.
 
 API / Daemon: exposes REST endpoints for metrics and control.
 
@@ -65,7 +65,7 @@ UI: Qt dashboard subscribes to metrics via local socket/REST/WebSocket.
 
 4. ConnectionTracker ingests ParsedPacket to update flows.
 
-5. StatsAggregator receives events from tracker and parser to update rolling windows.
+5. StatsAggregator receives parsed packets and updates the current window.
 
 6. Expose metrics via API or signals to UI.
 
@@ -75,9 +75,15 @@ UI: Qt dashboard subscribes to metrics via local socket/REST/WebSocket.
 
 - Parsing and tracking run on worker thread pool (std::thread + thread pool, or task queue).
 
-- StatsAggregator runs single threaded (actor) to avoid locking on high-frequency counters; update via lock-free queue or bounded channel.
+- StatsAggregator serializes ingestion, window rotation, and history reads with a mutex. Read APIs return snapshots by value rather than references into mutable state.
 
-- Shared read APIs use read–copy–update or snapshot technique to avoid blocking capture pipeline.
+- The caller schedules rotation using a monotonic timer and supplies its `steady_clock` time point. Window timestamps remain wall-clock values anchored at construction and advance by the configured duration, independent of wall-clock adjustments. Each timed rotation closes at most one elapsed window; repeated calls catch up missed intervals one window at a time. The no-argument rotation is available for deterministic replay and explicit flushes.
+
+## Window persistence
+
+- Each completed window is recorded transactionally with its start time and duration, even when it contains no flows.
+- Per-flow rows are replaced atomically when saving an existing window start, making retries idempotent.
+- Existing databases are migrated by registering their distinct flow-row window starts; their duration is unknown and is stored as zero.
 
 ## Configuration schema (YAML)
 

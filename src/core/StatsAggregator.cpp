@@ -4,8 +4,7 @@
 #include <arpa/inet.h>
 #include <array>
 #include <cstring>
-#include <tuple>
-#include <mutex>
+#include <stdexcept>
 
 namespace {
 
@@ -61,36 +60,67 @@ namespace {
 
 } // namespace
 
-StatsAggregator::StatsAggregator(std::chrono::seconds window_size, size_t history_depth)
-    
+StatsAggregator::StatsAggregator(
+    std::chrono::seconds window_size,
+    size_t history_depth,
+    std::chrono::system_clock::time_point window_start,
+    std::chrono::steady_clock::time_point steady_start)
     : impl_(std::make_unique<Impl>()) {
+    if (window_size <= std::chrono::seconds::zero()) {
+        throw std::invalid_argument("StatsAggregator window size must be positive");
+    }
+    if (history_depth == 0) {
+        throw std::invalid_argument("StatsAggregator history depth must be positive");
+    }
+
     impl_->window_size = window_size;
     impl_->history_depth = history_depth;
     impl_->stats_history.resize(history_depth);
-    impl_->head = 0;
-    impl_->current.window_start = std::chrono::system_clock::now();
+    impl_->current.window_start = window_start;
+    impl_->current.window_size = window_size;
+    impl_->steady_window_start = steady_start;
+}
+
+std::optional<AggregatedStats> StatsAggregator::advanceWindow(
+    std::chrono::steady_clock::time_point now) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto window_end = impl_->steady_window_start + impl_->window_size;
+    if (now < window_end) {
+        return std::nullopt;
+    }
+
+    return rotateWindowLocked();
 }
 
 void StatsAggregator::advanceWindow() {
-    // set window to last packet timestamp if available
+    std::lock_guard<std::mutex> lock(mutex_);
     if (impl_->last_packet_ts.time_since_epoch().count() != 0) {
         impl_->current.window_start = impl_->last_packet_ts;
     }
-    impl_->stats_history[impl_->head] = impl_->current;
+    rotateWindowLocked();
+    impl_->last_packet_ts = {};
+}
+
+std::optional<AggregatedStats> StatsAggregator::rotateWindowLocked() {
+    impl_->current.window_size = impl_->window_size;
+    AggregatedStats completed = impl_->current;
+    impl_->stats_history[impl_->head] = completed;
     impl_->head = (impl_->head + 1) % impl_->history_depth;
-    impl_->count++;
+    impl_->count = std::min(impl_->count + 1, impl_->history_depth);
 
     impl_->current = AggregatedStats();
-    impl_->current.window_start = std::chrono::system_clock::now();
-    impl_->last_packet_ts = {}; // reset last packet timestamp
+    impl_->current.window_start = completed.window_start + impl_->window_size;
+    impl_->current.window_size = impl_->window_size;
+    impl_->steady_window_start += impl_->window_size;
+    return completed;
 }
 
 // Circular Buffer: get ordered history
 std::vector<AggregatedStats> StatsAggregator::history() const {
+    std::lock_guard<std::mutex> lock(mutex_);
     std::vector<AggregatedStats> ordered;
 
-    size_t num_windows = (impl_->count == 0) ? 0 : std::min(impl_->count, impl_->history_depth);
-    
+    const size_t num_windows = impl_->count;
     for (size_t i = 0; i < num_windows; ++i) {
         size_t idx = (impl_->head + impl_->history_depth - num_windows + i) % impl_->history_depth;
         ordered.push_back(impl_->stats_history[idx]);
@@ -98,7 +128,8 @@ std::vector<AggregatedStats> StatsAggregator::history() const {
     return ordered;
 }
 
-const AggregatedStats& StatsAggregator::currentStats() const {
+AggregatedStats StatsAggregator::currentStats() const {
+    std::lock_guard<std::mutex> lock(mutex_);
     return impl_->current;
 }
 
@@ -111,10 +142,11 @@ void StatsAggregator::ingest(const ParsedPacket& packet) {
     key.src_port = packet.transport.src_port;
     key.dst_ip = packet.network.dst_ip;
     key.dst_port = packet.transport.dst_port;
-    
 
+    std::lock_guard<std::mutex> lock(mutex_);
     auto& stats = impl_->current.flows[key];
     auto now = packet.meta.timestamp;
+    impl_->last_packet_ts = now;
 
     if (stats.pkts_c2s == 0 && stats.pkts_s2c == 0) {
         stats.first_seen = now;
@@ -152,9 +184,6 @@ void StatsAggregator::ingest(const ParsedPacket& packet) {
             stats.state = FlowStats::ESTABLISHED;
         }
     }
-
-    // Update last packet timestamp
-    impl_->last_packet_ts = packet.meta.timestamp;
 
     // Protocol breakdown (by protocol number)
     uint8_t proto = packet.transport.protocol;

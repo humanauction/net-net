@@ -1,11 +1,13 @@
 #pragma once
 #include <chrono>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
-#include <memory>
 #include "core/ConnectionTracker.h"
 #include "core/Parser.h"
-#include <mutex>
 
 // Aggregated stats for a time window
 struct AggregatedStats {
@@ -33,18 +35,26 @@ struct PacketSizeDistribution {
 
 class StatsAggregator {
 public:
-    StatsAggregator(std::chrono::seconds window_size, size_t history_depth);
-// Ingest a ParsedPacket (from parser)
+    StatsAggregator(
+        std::chrono::seconds window_size,
+        size_t history_depth,
+        std::chrono::system_clock::time_point window_start = std::chrono::system_clock::now(),
+        std::chrono::steady_clock::time_point steady_start = std::chrono::steady_clock::now());
+
     void ingest(const ParsedPacket& packet);
-// Advance to next window (called periodically)
+
+    // Close one elapsed window using monotonic time. Repeated calls catch up one window at a time.
+    std::optional<AggregatedStats> advanceWindow(std::chrono::steady_clock::time_point now);
+
+    // Force-close one window; retained for deterministic replay and existing callers.
     void advanceWindow();
-// Get stats for current window
-    const AggregatedStats& currentStats() const;
-// Get stats history (rolling buffer)
+
+    // Return snapshots so concurrent ingestion/rotation cannot invalidate readers.
+    AggregatedStats currentStats() const;
     std::vector<AggregatedStats> history() const;
+
     void recordPacketSize(size_t size);
     PacketSizeDistribution getPacketSizeDistribution() const;
-
 
 private:
     struct Impl {
@@ -55,8 +65,13 @@ private:
         size_t head = 0;
         AggregatedStats current;
         std::chrono::system_clock::time_point last_packet_ts;
+        std::chrono::steady_clock::time_point steady_window_start;
     };
+
+    std::optional<AggregatedStats> rotateWindowLocked();
+
     std::unique_ptr<Impl> impl_;
+    mutable std::mutex mutex_;
     mutable std::mutex size_mutex_;
     PacketSizeDistribution packet_sizes_;
 };
