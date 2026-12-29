@@ -42,6 +42,11 @@ static FlowKey make_key(std::string iface,
 // TEST SUITE
 // ===============================
 
+TEST(StatsPersistenceTest, DefaultWindowSizeIsZero) {
+    const AggregatedStats stats;
+    EXPECT_EQ(stats.window_size, std::chrono::seconds::zero());
+}
+
 // TEST: Open DB and create schema
 TEST(StatsPersistenceTest, OpensDbAndCreatesSchema) {
     const fs::path db_path = unique_temp_path("netnet-stats-open") += ".sqlite";
@@ -104,6 +109,7 @@ TEST(StatsPersistenceTest, LoadHistoryMaxWindowsWorksWhenOneFlowPerWindow) {
     // Window A (older)
     AggregatedStats a;
     a.window_start = std::chrono::system_clock::time_point{std::chrono::seconds{1700000000}};
+    a.window_size = std::chrono::seconds(60);
     {
         FlowStats fs;
         fs.pkts_c2s = 1; fs.pkts_s2c = 0;
@@ -115,6 +121,7 @@ TEST(StatsPersistenceTest, LoadHistoryMaxWindowsWorksWhenOneFlowPerWindow) {
     // Window B (newer)
     AggregatedStats b;
     b.window_start = std::chrono::system_clock::time_point{std::chrono::seconds{1700000100}};
+    b.window_size = std::chrono::seconds(60);
     {
         FlowStats fs;
         fs.pkts_c2s = 2; fs.pkts_s2c = 0;
@@ -179,6 +186,7 @@ TEST(StatsPersistenceTest, LoadHistoryOneWindowReturnsAllFlowsFromNewestWindow) 
     // Older window with 2 flows
     AggregatedStats older;
     older.window_start = std::chrono::system_clock::time_point{std::chrono::seconds{1700000000}};
+    older.window_size = std::chrono::seconds(60);
     {
         FlowStats f1; f1.pkts_c2s = 1; f1.pkts_s2c = 1; f1.bytes_c2s = 10; f1.bytes_s2c = 11;
         FlowStats f2; f2.pkts_c2s = 2; f2.pkts_s2c = 2; f2.bytes_c2s = 20; f2.bytes_s2c = 22;
@@ -190,6 +198,7 @@ TEST(StatsPersistenceTest, LoadHistoryOneWindowReturnsAllFlowsFromNewestWindow) 
     // Newer window with 2 flows
     AggregatedStats newer;
     newer.window_start = std::chrono::system_clock::time_point{std::chrono::seconds{1700000100}};
+    newer.window_size = std::chrono::seconds(60);
     FlowKey n1 = make_key("eth0", 17, "1.1.1.1", 53, "8.8.8.8", 53);
     FlowKey n2 = make_key("eth0", 17, "9.9.9.9", 5353, "224.0.0.251", 5353);
     {
