@@ -25,4 +25,14 @@ The historical copy of `include/net-net/vendor/httplib.h` is no longer a build d
 4. Configure from an empty build directory and run the full CTest suite on macOS and Linux.
 5. Treat changes to parsers, crypto, HTTP handling, or packet capture as security-sensitive; add focused regression tests before merging.
 
-Python test tooling remains pinned in `requirements.txt`. Refresh it with `pip-compile --upgrade` (or equivalent lock generation) in a dedicated change; do not mix it with a runtime security change.
+Python test dependencies are listed directly in `requirements.in` and locked with hashes in `requirements.txt`. Coverage adds `gcovr` and `scapy` through `requirements-coverage.in`, which constrains shared test dependencies to the base lock and produces `requirements-coverage.txt`.
+
+Refresh both locks in a dedicated change:
+
+```sh
+python -m pip install pip-tools==7.7.0
+pip-compile --upgrade --generate-hashes requirements.in
+pip-compile --upgrade --generate-hashes --output-file=requirements-coverage.txt requirements-coverage.in
+```
+
+Commit the input and generated lock files together, and run integration tests plus coverage generation before merging. Do not mix dependency refreshes with a runtime security change.
