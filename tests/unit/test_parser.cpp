@@ -8,6 +8,7 @@ TEST(ParserTest, ParseIPv4TCP) {
     pkt[6] = 0x11; pkt[7] = 0x22; pkt[8] = 0x33; pkt[9] = 0x44; pkt[10] = 0x55; pkt[11] = 0x66; // src_mac
     pkt[12] = 0x08; pkt[13] = 0x00; // Ethertype IPv4
     pkt[14] = 0x45; // IPv4 header, IHL=5
+    pkt[16] = 0x00; pkt[17] = 0x28; // Total IPv4 length
     pkt[23] = 6;    // Protocol TCP
     pkt[26] = 192; pkt[27] = 168; pkt[28] = 1; pkt[29] = 1; // src_ip
     pkt[30] = 192; pkt[31] = 168; pkt[32] = 1; pkt[33] = 2; // dst_ip

@@ -420,3 +420,25 @@ TEST(PcapAdapterExtendedTest, OfflinePcapOpenFailure) {
         std::runtime_error
     );
 }
+
+TEST(PcapAdapterExtendedTest, PropagatesOfflineCaptureLinkType) {
+    PcapAdapter::Options opts;
+    opts.iface_or_file = "tests/fixtures/icmp_sample.pcap";
+    opts.read_offline = true;
+    PcapAdapter adapter(opts);
+
+    std::atomic<int> packets{0};
+    std::atomic<int> link_type{-1};
+    adapter.startCapture([&](const PacketMeta& meta, const uint8_t*, size_t) {
+        link_type.store(static_cast<int>(meta.link_type));
+        packets.fetch_add(1);
+    });
+
+    for (int attempt = 0; attempt < 100 && packets.load() < 128; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    adapter.stopCapture();
+
+    EXPECT_EQ(packets.load(), 128);
+    EXPECT_EQ(link_type.load(), static_cast<int>(PacketLinkType::Ethernet));
+}

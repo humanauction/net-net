@@ -9,6 +9,7 @@
 struct PcapAdapter::Impl {
     Options opts;
     pcap_t* handle = nullptr;
+    PacketLinkType link_type = PacketLinkType::Unsupported;
     std::thread worker;
     PacketCallback callback;
     std::atomic<bool> running{false};
@@ -26,9 +27,43 @@ void pcap_bridge(u_char* user, const struct pcap_pkthdr* hdr, const u_char* data
     meta.cap_len = hdr->caplen;
     meta.orig_len = hdr->len;
     meta.iface = impl->source_name;
+    meta.link_type = impl->link_type;
 
     impl->callback(meta, data, hdr->caplen);
 }
+
+namespace {
+
+PacketLinkType mapLinkType(int datalink) {
+    if (datalink == DLT_EN10MB) return PacketLinkType::Ethernet;
+#ifdef DLT_RAW
+    if (datalink == DLT_RAW) return PacketLinkType::Raw;
+#endif
+#ifdef DLT_RAW_ALT
+    if (datalink == DLT_RAW_ALT) return PacketLinkType::Raw;
+#endif
+#ifdef DLT_IPV4
+    if (datalink == DLT_IPV4) return PacketLinkType::Raw;
+#endif
+#ifdef DLT_IPV6
+    if (datalink == DLT_IPV6) return PacketLinkType::Raw;
+#endif
+#ifdef DLT_NULL
+    if (datalink == DLT_NULL) return PacketLinkType::NullLoopback;
+#endif
+#ifdef DLT_LOOP
+    if (datalink == DLT_LOOP) return PacketLinkType::Loopback;
+#endif
+#ifdef DLT_LINUX_SLL
+    if (datalink == DLT_LINUX_SLL) return PacketLinkType::LinuxCooked;
+#endif
+#ifdef DLT_LINUX_SLL2
+    if (datalink == DLT_LINUX_SLL2) return PacketLinkType::LinuxCookedV2;
+#endif
+    return PacketLinkType::Unsupported;
+}
+
+} // namespace
 
 PcapAdapter::PcapAdapter(const Options& opts)
     : impl_(std::make_unique<Impl>()) {
@@ -76,6 +111,14 @@ void PcapAdapter::startCapture(PacketCallback cb) {
 
     if (!impl_->handle) {
         throw std::runtime_error(std::string("pcap_open failed: ") + errbuf);
+    }
+
+    const int datalink = pcap_datalink(impl_->handle);
+    impl_->link_type = mapLinkType(datalink);
+    if (impl_->link_type == PacketLinkType::Unsupported) {
+        pcap_close(impl_->handle);
+        impl_->handle = nullptr;
+        throw std::runtime_error("Unsupported pcap link type: " + std::to_string(datalink));
     }
 
     if (!impl_->opts.bpf_filter.empty()) {

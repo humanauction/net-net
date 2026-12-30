@@ -1,6 +1,5 @@
 #pragma once
 #include "core/PacketMeta.h"
-#include "StatsAggregator.h"
 
 // Layer 2 (data link) info
 struct DataLinkInfo {
@@ -13,8 +12,11 @@ struct DataLinkInfo {
 struct NetworkInfo {
     std::string src_ip;
     std::string dst_ip;
-    uint8_t protocol; // 6=TCP, 17=UDP, 1=ICMP
+    uint8_t protocol = 0; // 6=TCP, 17=UDP, 1=ICMP
     bool ipv6 = false;
+    bool fragmented = false;
+    bool more_fragments = false;
+    uint32_t fragment_offset = 0;
 };
 // Layer 4 (transport) info
 struct TransportInfo {

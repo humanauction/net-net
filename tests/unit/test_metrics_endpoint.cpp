@@ -139,6 +139,11 @@ protected:
         
         return j;
     }
+
+    void ingestPacket(const ParsedPacket& packet) {
+        const FlowUpdate update = tracker->ingest(packet);
+        aggregator->ingest(packet, update);
+    }
 };
 
 // Test 1: Protocol breakdown calculation accuracy
@@ -148,33 +153,25 @@ TEST_F(MetricsEndpointTest, ProtocolBreakdownAccuracy) {
     auto tcp2 = createPacket("192.168.1.1", 12346, "8.8.8.8", 443, 6, 300);
     auto tcp3 = createPacket("192.168.1.1", 12347, "8.8.8.8", 443, 6, 300);
     
-    tracker->ingest(tcp1);
-    tracker->ingest(tcp2);
-    tracker->ingest(tcp3);
-    aggregator->ingest(tcp1);
-    aggregator->ingest(tcp2);
-    aggregator->ingest(tcp3);
+    ingestPacket(tcp1);
+    ingestPacket(tcp2);
+    ingestPacket(tcp3);
     
     // Add UDP traffic (600 bytes)
     auto udp1 = createPacket("192.168.1.1", 53, "8.8.8.8", 53, 17, 200);
     auto udp2 = createPacket("192.168.1.1", 54, "8.8.8.8", 53, 17, 200);
     auto udp3 = createPacket("192.168.1.1", 55, "8.8.8.8", 53, 17, 200);
     
-    tracker->ingest(udp1);
-    tracker->ingest(udp2);
-    tracker->ingest(udp3);
-    aggregator->ingest(udp1);
-    aggregator->ingest(udp2);
-    aggregator->ingest(udp3);
+    ingestPacket(udp1);
+    ingestPacket(udp2);
+    ingestPacket(udp3);
     
     // Add ICMP traffic (500 bytes)
     auto icmp1 = createPacket("192.168.1.1", 0, "8.8.8.8", 0, 1, 250);
     auto icmp2 = createPacket("192.168.1.1", 0, "8.8.8.8", 0, 1, 250);
     
-    tracker->ingest(icmp1);
-    tracker->ingest(icmp2);
-    aggregator->ingest(icmp1);
-    aggregator->ingest(icmp2);
+    ingestPacket(icmp1);
+    ingestPacket(icmp2);
     
     auto j = generateMetricsJSON();
     
@@ -199,8 +196,7 @@ TEST_F(MetricsEndpointTest, EmptyFlowsHandling) {
 // Test 3: JSON structure validation
 TEST_F(MetricsEndpointTest, JSONStructureValidation) {
     auto pkt = createPacket("192.168.1.1", 12345, "8.8.8.8", 443, 6, 1000);
-    tracker->ingest(pkt);
-    aggregator->ingest(pkt);
+    ingestPacket(pkt);
     
     auto j = generateMetricsJSON();
     
@@ -238,12 +234,9 @@ TEST_F(MetricsEndpointTest, FlowsSortedByBytes) {
     auto pkt2 = createPacket("192.168.1.2", 10002, "8.8.8.8", 443, 6, 100);
     auto pkt3 = createPacket("192.168.1.3", 10003, "8.8.8.8", 443, 6, 2500);
     
-    tracker->ingest(pkt1);
-    tracker->ingest(pkt2);
-    tracker->ingest(pkt3);
-    aggregator->ingest(pkt1);
-    aggregator->ingest(pkt2);
-    aggregator->ingest(pkt3);
+    ingestPacket(pkt1);
+    ingestPacket(pkt2);
+    ingestPacket(pkt3);
     
     auto j = generateMetricsJSON();
     
