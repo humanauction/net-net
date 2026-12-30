@@ -286,6 +286,7 @@ jobs:
           --exclude '.*/src/daemon/Main\.cpp$$' \
           --xml-pretty --xml coverage.xml \
           --print-summary \
+          --gcov-ignore-parse-errors=negative_hits.warn_once_per_file \
           --sort-uncovered
 
     - name: Set interface env for CI
