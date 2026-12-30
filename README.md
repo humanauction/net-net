@@ -7,65 +7,57 @@ Real-Time Network Monitor with Web Dashboard
 
 ## Overview
 
-A high-performance, modular network monitoring daemon written in C++17 that captures packets, tracks active connections, and aggregates bandwidth and protocol statistics in real-time. Features a modern web-based dashboard with live visualizations, session-based authentication, and a REST API for programmatic access.
+A modular, Linux-first network monitoring daemon written in C++20, with macOS development support. It parses captured frames into network metadata, tracks bidirectional flows, aggregates time windows, and exposes a REST API and web dashboard. Historical windows are stored locally in SQLite; centralized PostgreSQL export is planned, not implemented.
 
 **Key Features:**
 
-- Real-time bandwidth visualization (D3.js line charts)
-- Secure session-based authentication with bcrypt
-- Modern web dashboard with live updates
-- Protocol breakdown pie charts (TCP/UDP/OTHER)
-- Active connection tracking and display
-- Privilege dropping for security
-- SQLite persistence for historical data
-- Sub-second latency metrics
+- Live capture and deterministic offline PCAP replay through libpcap
+- Bidirectional flow tracking and TCP state metadata
+- Monotonic, clock-driven statistics windows with local SQLite persistence
+- Authenticated REST API and web dashboard
+- Protocol and active-flow metrics
+- Ethernet/VLAN, raw IP, BSD loopback, and Linux cooked link-type parsing
+- Bounded IPv4/IPv6 header parsing; non-initial fragments are skipped, not reassembled
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 ### Prerequisites
 
 - **macOS/Linux** with libpcap installed
-- **C++17** compiler (clang++ or g++)
-- **CMake 3.16+**
-- **Python 3.x** with pip (for integration tests)
-- **Root/sudo access** (for packet capture)
-- **envsubst** (usually included with `gettext`)
+- **C++20** compiler (clang++ or g++)
+- **CMake 3.24+**
+- OpenSSL 3.0+, yaml-cpp 0.8+, nlohmann/json 3.12+, and GoogleTest 1.17+
+- Python 3.x with pip only for the optional Python API tests
+- `envsubst` only when using the Makefile's `config-ci` target
 
 ### Build & Run
 
 ```bash
-# Clone repository
-git clone https://github.com/humanauction/net-net.git
-cd net-net
+# Configure, build, and run the deterministic test suite
+cmake --preset dev
+cmake --build --preset dev --parallel
+ctest --preset dev
 
-# Build daemon
-make clean
-make build
-
-# Start daemon with live capture (requires sudo)
-make demon
-
-# Or start with environment variables for your interface
-NETNET_IFACE=en0 NETNET_BPF_FILTER="" make demon
-
-# Open dashboard in browser
-open http://localhost:8082
+# After creating and reviewing a private config (see Configuration):
+./build/dev/netnet-daemon --config /path/to/netnet.yaml
 ```
 
-### Using the Makefile
+Open the dashboard at `http://127.0.0.1:8082` when using the loopback configuration below. Live capture requires the appropriate OS/device permissions; offline PCAP replay does not require privileged capture. Avoid running the entire daemon as root.
 
-The project includes a comprehensive Makefile with the following targets:
+### Makefile targets
+
+The CMake presets above are the recommended build and test workflow. Available Makefile targets include:
 
 | Command              | Description                                  |
 | -------------------- | -------------------------------------------- |
 | `make`               | Build all binaries                           |
 | `make build`         | Build the project                            |
 | `make rebuild`       | Clean and rebuild                            |
-| `make demon`         | Run daemon with live capture (requires sudo) |
+| `make demon`         | Generate CI config, build, then run with sudo |
 | `make demon-stop`    | Stop running daemon                          |
-| `make demon-ol`      | Run daemon with PCAP file replay             |
+| `make demon-offl`    | Legacy recipe; see offline-mode note below   |
 | `make test`          | Run ALL tests (C++ + Python)                 |
 | `make test-cpp`      | Run C++ tests only                           |
 | `make test-python`   | Run Python integration tests only            |
@@ -73,29 +65,25 @@ The project includes a comprehensive Makefile with the following targets:
 | `make coverage-html` | Generate HTML coverage report                |
 | `make clean`         | Clean all build artifacts                    |
 | `make venv`          | Set up Python virtual environment            |
-| `make config-ci`     | Generate CI config from template             |
+| `make config-ci`     | Generate a local CI config using `envsubst`  |
+
+`make config-ci` and the checked-in sample configuration are for development/testing; review and replace their credentials and listen address before use. `make demon` runs the full daemon with `sudo`, so prefer configuring only the capture permissions needed by the platform.
+
+Offline replay is configured with `offline.file` in YAML and uses the same daemon command shown above. The legacy `make demon-offl` recipe passes an `--offline` command-line option that the current CLI does not consume.
 
 ### Environment Variables
 
-Configure capture settings via environment variables:
+The Makefile's `config-ci` target substitutes these capture values into its generated test config:
 
 ```bash
-export NETNET_IFACE=en0          # Network interface (default: en0)
-export NETNET_USER=nobody        # User for privilege drop
-export NETNET_GROUP=nobody       # Group for privilege drop
-export NETNET_BPF_FILTER=""      # BPF filter (empty = capture all)
+NETNET_IFACE=en0 NETNET_BPF_FILTER="" make config-ci
 ```
 
-### Default Credentials
-
-- **Username:** `admin`
-- **Password:** `adminpass`
-
-⚠️ **Change default passwords in production!** See [Configuration](#️-configuration) section.
+There are no built-in safe default user credentials. Configure users explicitly; if no users are configured, session authentication is disabled. See the password-storage note under [Configuration](#configuration).
 
 ---
 
-## 📸 Screenshots
+## Screenshots
 
 ### Dashboard Overview
 
@@ -111,18 +99,18 @@ _Secure session-based authentication_
 
 ---
 
-## 🏗️ Architecture
+## Architecture
 
 ```text
 ┌─────────────────────────────────────────────────────┐
 │                  Web Dashboard                      │
 │         (HTML/CSS/JavaScript + D3.js)               │
 └──────────────────────┬──────────────────────────────┘
-                       │ REST API (HTTP)
+                       │ REST API (HTTP; keep on loopback or behind TLS)
 ┌──────────────────────▼──────────────────────────────┐
 │                NetMonDaemon (C++)                   │
 │   ┌─────────────────────────────────────────────┐   │
-│   │  SessionManager (bcrypt + SQLite)           │   │
+│   │  SessionManager (sessions + SQLite)         │   │
 │   └─────────────────────────────────────────────┘   │
 │   ┌─────────────────────────────────────────────┐   │
 │   │  REST API (cpp-httplib)                     │   │
@@ -136,7 +124,7 @@ _Secure session-based authentication_
 │   │  ConnectionTracker (Flow State)             │   │
 │   └─────────────────────────────────────────────┘   │
 │   ┌─────────────────────────────────────────────┐   │
-│   │  Parser (Ethernet/IPv4/TCP/UDP/ICMP)        │   │
+│   │  Parser (link-aware IPv4/IPv6 metadata)      │   │
 │   └─────────────────────────────────────────────┘   │
 │   ┌─────────────────────────────────────────────┐   │
 │   │  PcapAdapter (libpcap wrapper)              │   │
@@ -154,13 +142,13 @@ See [docs/design.md](docs/design.md) for detailed architecture documentation.
 
 ---
 
-## 📋 Project Structure
+## Project Structure
 
 ```text
 net-net/
 ├── src/                                # C++ source code
 │   ├── core/                           # Core monitoring logic
-│   │   ├── Parser.{cpp,h}              # Packet parsing (Ethernet→IP→TCP/UDP)
+│   │   ├── Parser.{cpp,h}              # Link-aware IPv4/IPv6 parsing
 │   │   ├── ConnectionTracker.{cpp,h}   # Flow tracking
 │   │   ├── StatsAggregator.{cpp,h}     # Metrics aggregation
 │   │   ├── StatsPersistence.{cpp,h}    # SQLite storage
@@ -170,18 +158,18 @@ net-net/
 │   │   └── PcapAdapter.{cpp,h}         # libpcap wrapper
 │   └── daemon/                         # Daemon implementation
 │       ├── Main.cpp                    # Entry point
-│       ├── NetMonDaemon.{cpp,h}        # Main daemon class
-│       └── httplib.h                   # HTTP server (header-only)
+│       └── NetMonDaemon.{cpp,h}        # Main daemon class
 ├── www/                                # Web dashboard
 │   ├── index.html                      # Dashboard UI
 │   ├── style.css                       # Styling
 │   └── app.js                          # JavaScript (D3.js + Chart.js)
 ├── include/net-net/vendor/             # Third-party code
-│   ├── bcrypt.{cpp,h}                  # Password hashing
-│   └── uuid_gen.{cpp,h}                # Session token generation
+│   ├── bcrypt.{cpp,h}                  # Legacy password compatibility code
+│   ├── uuid_gen.{cpp,h}                # Session token generation
+│   └── httplib.h                       # Unused historical copy; CMake pins upstream
 ├── tests/                              # Test suites
 │   ├── unit/                           # C++ unit tests (GoogleTest)
-│   ├── integration/                    # Python integration tests
+│   ├── integration/                    # C++ integration and Python API tests
 │   └── fixtures/                       # Test PCAP files
 ├── docs/                               # Documentation
 │   ├── design.md                       # Architecture overview
@@ -190,8 +178,8 @@ net-net/
 │   ├── packetFlowDiagram.md            # Packet processing flow
 │   └── securityChecklistReview.md      # Security audit
 ├── examples/                           # Configuration templates
-│   ├── sample-config.yaml              # Template with env vars
-│   └── sample-config.ci.yaml           # Generated CI config
+│   ├── sample-config.yaml              # Development template with env vars
+│   └── sample-config.ci.yaml           # Generated development/test config
 ├── CMakeLists.txt                      # Build configuration
 ├── Makefile                            # Build wrapper
 └── README.md                           # This file
@@ -199,19 +187,19 @@ net-net/
 
 ---
 
-## ⚙️ Configuration
+## Configuration
 
-Configuration uses YAML with environment variable substitution. The Makefile generates `sample-config.ci.yaml` from `sample-config.yaml` using `envsubst`.
+Configuration is loaded from YAML. The daemon does not expand environment variables; only the Makefile's `config-ci` target runs `envsubst` when generating a development/test config. Do not use the checked-in sample or generated CI config unchanged: replace credentials and secrets, and keep the API on loopback unless protected by a trusted TLS reverse proxy and network controls.
 
 ### Interface Settings
 
 ```yaml
 interface:
-    name: "${NETNET_IFACE}" # Network interface (e.g., en0, eth0)
-    promiscuous: true # Capture all packets on segment
-    snaplen: 65535 # Max bytes per packet
-    timeout_ms: 1000 # Read timeout
-    bpf_filter: "${NETNET_BPF_FILTER}" # BPF filter (empty = all traffic)
+    name: "en0" # Set to an interface available on this host
+    promiscuous: false
+    snaplen: 256 # Limit capture length; increase only for a documented need
+    timeout_ms: 1000
+    bpf_filter: "" # Empty means no BPF filter
 ```
 
 ### Offline Mode (PCAP Replay)
@@ -225,28 +213,25 @@ offline:
 
 ```yaml
 api:
-    enabled: true
-    host: "0.0.0.0" # Listen address
-    port: 8082 # Listen port
-    token: "your_secure_token" # For /control endpoints
-    session_expiry: 3600 # Session timeout (seconds)
+    host: "127.0.0.1" # Keep local unless remote access is protected
+    port: 8082
+    token: "<unique secret; generate with openssl rand -hex 32>"
+    session_expiry: 3600
 ```
 
-### User Credentials
+`api.token` is required. The API uses HTTP; TLS must be provided by a trusted reverse proxy before remote access.
+
+### User Credentials and Password Storage
 
 ```yaml
 users:
-    - username: "admin"
-      password: "$2a$12$..." # bcrypt hash
-    - username: "user"
-      password: "$2a$12$..."
+    - username: "<configured-user>"
+      password: "<stored password hash>"
 ```
 
-**Generate bcrypt hashes:**
+There are no built-in default credentials. If `users` is omitted, session authentication is disabled. The in-tree component named `bcrypt` is legacy compatibility code: plaintext configuration entries are hashed with PBKDF2-HMAC-SHA256, not bcrypt. This is not a new password-storage recommendation; authentication changes require a migration plan.
 
-```bash
-python3 -c "import bcrypt; print(bcrypt.hashpw(b'yourpassword', bcrypt.gensalt()).decode())"
-```
+Never commit plaintext passwords, API tokens, or real credential hashes.
 
 ### Connection Tracking
 
@@ -268,18 +253,10 @@ stats:
 
 ```yaml
 database:
-    path: "/tmp/netnet.db" # SQLite file path
-    retention_days: 7 # Data retention period
+    path: "./netnet.db" # Must be writable by the daemon
 ```
 
-### Privilege Drop (Security)
-
-```yaml
-privilege:
-    drop: true
-    user: "${NETNET_USER}"
-    group: "${NETNET_GROUP}"
-```
+Statistics and session data are stored locally in SQLite. Statistics older than seven days are cleaned up daily; this retention period is currently fixed. Central PostgreSQL storage and authenticated TLS export are roadmap work, not available behavior.
 
 ### Logging
 
@@ -291,11 +268,11 @@ logging:
     timestamps: true # Text format only; JSON always includes UTC timestamps
 ```
 
-JSON log records contain `timestamp`, `level`, `component`, and `message` fields. Passwords, API/session tokens, authorization headers, and packet payloads must not be logged. Debug packet messages omit endpoint addresses.
+JSON log records contain `timestamp`, `level`, `component`, and `message` fields. Passwords, API/session tokens, authorization headers, and packet payloads must not be logged. Packet parsing uses frame data transiently to extract headers; aggregation and persistence retain metadata and counters, not packet payloads.
 
 ---
 
-## 🔌 REST API
+## REST API
 
 ### Authentication Endpoints
 
@@ -307,8 +284,8 @@ Authenticate user and receive session token.
 
 ```json
 {
-    "username": "admin",
-    "password": "adminpass"
+    "username": "<configured-user>",
+    "password": "<configured-password>"
 }
 ```
 
@@ -316,8 +293,8 @@ Authenticate user and receive session token.
 
 ```json
 {
-    "token": "550e8400-e29b-41d4-a716-446655440000",
-    "username": "admin",
+    "token": "<session-token>",
+    "username": "<configured-user>",
     "expires_in": 3600
 }
 ```
@@ -346,6 +323,12 @@ Retrieve current network statistics.
 X-Session-Token: <token>
 ```
 
+Or use the configured API token:
+
+```http
+Authorization: Bearer <api_token>
+```
+
 **Response:**
 
 ```json
@@ -362,13 +345,15 @@ X-Session-Token: <token>
     },
     "active_flows": [
         {
+            "iface": "en0",
             "src_ip": "192.168.1.100",
             "src_port": 54321,
             "dst_ip": "142.250.80.46",
             "dst_port": 443,
             "protocol": "TCP",
             "bytes": 15360,
-            "packets": 45
+            "packets": 45,
+            "state": "active"
         }
     ]
 }
@@ -400,71 +385,57 @@ See [docs/api.md](docs/api.md) for complete API documentation.
 
 ---
 
-## 🧪 Testing
+## Testing
 
-### Run All Tests
+### CMake/CTest (recommended)
 
 ```bash
-make test
+cmake --preset dev
+cmake --build --preset dev --parallel
+ctest --preset dev
 ```
 
-### C++ Unit Tests Only
+### Makefile alternatives
 
 ```bash
-make test-cpp
-```
-
-### Python Integration Tests Only
-
-```bash
-make test-python
+make test-cpp       # C++ tests
+make test-python    # Python API tests
+make test           # Both
 ```
 
 ### Coverage Reports
 
 ```bash
-# Terminal summary
 make coverage
-
-# HTML report (opens in browser)
 make coverage-html
 ```
 
-**Test Suites:**
-
-- `test_parser` - Packet parsing logic
-- `test_pcap_adapter` - Capture adapter
-- `test_connection_tracker` - Flow tracking
-- `test_stats_aggregator` - Metrics aggregation
-- `test_session_manager` - Authentication
+CTest includes parser/link-type, tracker, aggregator/persistence, adapter, API, and daemon tests. Tests use synthetic packets or offline PCAP fixtures; the suite does not require privileged live capture.
 
 ---
 
-## 🔒 Security
+## Security
 
 ### Implemented Safeguards
 
-- ✅ **Privilege Dropping:** Daemon drops to configured user/group after opening capture device
-- ✅ **bcrypt Password Hashing:** All passwords hashed with salt
-- ✅ **Session Tokens:** UUID-based tokens, SQLite-backed, configurable expiry
-- ✅ **Rate Limiting:** Control endpoints limited to 1 request per 2 seconds per IP
-- ✅ **Input Validation:** BPF filter sanitization, JSON schema validation
-- ✅ **No Credential Logging:** Passwords never logged or displayed
-- ✅ **HTTPS Ready:** Designed for reverse proxy (nginx/Caddy) with TLS
+- Session tokens are UUID-based, stored in SQLite, and expire according to configuration.
+- Control requests are rate limited.
+- Packet parsing bounds-checks supported link, network, extension, and transport headers.
+- Packet payloads are not written to historical storage or logs; frames are processed transiently to extract metadata.
+- The daemon API speaks HTTP. Use loopback for local access; remote access requires a properly configured TLS reverse proxy and network controls.
+- The in-tree component named `bcrypt` is legacy PBKDF2 compatibility code, not bcrypt for password hashing. Do not treat it as a new password-storage design.
 
 ### Production Checklist
 
-- [ ] Change default passwords
-- [ ] Use strong API tokens (32+ characters)
-- [ ] Enable HTTPS via reverse proxy
-- [ ] Restrict API access by IP/firewall
-- [ ] Run daemon as dedicated user
-- [ ] Enable audit logging
+- [ ] Configure non-default users and a unique API token; do not use the test config unchanged
+- [ ] Keep `api.host` on `127.0.0.1` unless remote access is protected by TLS and a firewall
+- [ ] Grant only the capture permissions needed; do not run the whole daemon as root
+- [ ] Restrict local database access and account for the current fixed seven-day statistics retention
 - [ ] Review [`docs/securityChecklistReview.md`](docs/securityChecklistReview.md)
 
 ---
 
-## 🐛 Troubleshooting
+## Troubleshooting
 
 ### No Metrics/Data Showing
 
@@ -472,28 +443,23 @@ make coverage-html
 # Check you're capturing on the right interface
 ifconfig | grep -B1 "inet "
 
-# Run with empty BPF filter to capture ALL traffic
-NETNET_IFACE=en0 NETNET_BPF_FILTER="" make demon
+# Verify the configured interface and BPF filter; an empty filter captures all traffic
 ```
 
 ### Permission Denied
 
 ```bash
-# Packet capture requires root
-sudo ./build/netnet-daemon --config examples/sample-config.ci.yaml
-
-# Or use make target (includes sudo)
-make demon
+# Live capture requires OS/device permission. Grant the minimum required
+# permission for libpcap, then run the daemon as an unprivileged user.
+# Offline PCAP replay does not require capture privileges.
 ```
 
 ### Port Already in Use
 
 ```bash
-# Kill existing daemon
-sudo pkill netnet-daemon
-
 # Check what's using the port
 lsof -i :8082
+# If needed, stop only the identified process by its specific PID.
 ```
 
 ### Interface Not Found
@@ -513,7 +479,7 @@ ifconfig | grep -E "^[a-z]" | cut -d: -f1
 
 1. Check daemon is running: `ps aux | grep netnet-daemon`
 2. Check port: `lsof -i :8082`
-3. Verify config has `host: "0.0.0.0"` not `"localhost"`
+3. Verify the dashboard URL, configured `api.host`, and `api.port` agree. For local use, set `api.host: "127.0.0.1"`.
 
 ### Session Token Invalid
 
@@ -524,7 +490,7 @@ localStorage.clear()
 
 ---
 
-## 📚 Documentation
+## Documentation
 
 - [Architecture & Design](docs/design.md)
 - [REST API Reference](docs/api.md)
@@ -534,65 +500,15 @@ localStorage.clear()
 
 ---
 
-## 🛠️ Development Roadmap
+## Development Roadmap
 
-### ✅ Stage 0: Planning & Design (Complete)
+Implemented foundations include live/offline libpcap input, canonical flow tracking, monotonic window scheduling, SQLite history, a session/API layer, and a web dashboard. Current parser support and known limitations are described in [docs/design.md](docs/design.md).
 
-- Architecture design
-- Entity-relationship diagram
-- Packet flow diagram
-- Config schema definition
-
-### ✅ Stage 1: Core Capture Layer (Complete)
-
-- PcapAdapter implementation
-- BPF filter validation
-- Unit tests with mocked adapter
-- Integration tests with PCAP files
-
-### ✅ Stage 2: Parser & Connection Tracker (Complete)
-
-- Multi-protocol parser (Ethernet/IPv4/IPv6/TCP/UDP/ICMP)
-- 5-tuple flow tracking
-- Connection state machine
-- Per-flow throughput counters
-
-### ✅ Stage 3: Stats Aggregation & Persistence (Complete)
-
-- Rolling-window metrics
-- In-memory ring buffer
-- SQLite persistence
-- Configurable aggregation windows
-
-### ✅ Stage 4: CLI Daemon & REST API (Complete)
-
-- NetMonDaemon headless mode
-- REST API with cpp-httplib
-- Session-based authentication
-- Rate limiting
-- Privilege dropping
-- Configurable logging
-
-### ✅ Stage 5: Web Dashboard & UI (Complete)
-
-- HTML/CSS/JavaScript frontend
-- Real-time bandwidth chart (D3.js)
-- Protocol breakdown pie chart (Chart.js)
-- Active connections table
-- Login/logout UI
-- Session token management
-
-### ✅ Stage 6: Hardening, CI, Docs (Complete)
-
-- CI/CD pipeline (GitHub Actions)
-- Code coverage reporting (gcov/gcovr)
-- Comprehensive Makefile
-- Environment variable configuration
-- Documentation updates
+Remaining priorities include capture-loss and parser-drop visibility, Linux release-gate validation, and authenticated TLS export to a central PostgreSQL service with a bounded local spool. See [docs/development-roadmap.md](docs/development-roadmap.md) for acceptance criteria and sequencing.
 
 ---
 
-## 🤝 Contributing
+## Contributing
 
 Contributions welcome! Please:
 
@@ -610,13 +526,13 @@ Contributions welcome! Please:
 
 ---
 
-## 📝 License
+## License
 
 This project is licensed under the MIT License - see [LICENSE](LICENSE) file for details.
 
 ---
 
-## 🙏 Acknowledgments
+## Acknowledgments
 
 - [libpcap](https://www.tcpdump.org/) - Packet capture
 - [cpp-httplib](https://github.com/yhirose/cpp-httplib) - HTTP server
@@ -625,11 +541,11 @@ This project is licensed under the MIT License - see [LICENSE](LICENSE) file for
 - [GoogleTest](https://github.com/google/googletest) - Unit testing
 - [D3.js](https://d3js.org/) - Data visualization
 - [Chart.js](https://www.chartjs.org/) - Pie charts
-- [bcrypt](https://en.wikipedia.org/wiki/Bcrypt) - Password hashing
+- [OpenSSL](https://www.openssl.org/) - Cryptographic primitives
 
 ---
 
-## 📧 Contact
+## Contact
 
 - **GitHub Issues:** [github.com/humanauction/net-net/issues](https://github.com/humanauction/net-net/issues)
 - **Email:** [humanauction@gmail.com](mailto:humanauction@gmail.com)
