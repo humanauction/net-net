@@ -78,6 +78,8 @@ UI: Qt dashboard subscribes to metrics via local socket/REST/WebSocket.
 - StatsAggregator serializes ingestion, window rotation, and history reads with a mutex. Read APIs return snapshots by value rather than references into mutable state.
 
 - The caller schedules rotation using a monotonic timer and supplies its `steady_clock` time point. Window timestamps remain wall-clock values anchored at construction and advance by the configured duration, independent of wall-clock adjustments. Each timed rotation closes at most one elapsed window; repeated calls catch up missed intervals one window at a time. The no-argument rotation is available for deterministic replay and explicit flushes.
+- In live daemon mode, a stoppable `steady_clock` scheduler catches up and persists every elapsed window, including empty windows. Persistence errors are logged and stop the daemon rather than silently discarding the failed window.
+- Offline PCAP replay does not start the live scheduler; it retains the existing forced final-window persistence after replay completes.
 
 ## Window persistence
 

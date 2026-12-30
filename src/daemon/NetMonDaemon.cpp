@@ -152,6 +152,13 @@ void NetMonDaemon::initializeFromConfig(const YAML::Node& config) {
     }
     int window_size = config["stats"]["window_size"].as<int>();
     int history_depth = config["stats"]["history_depth"].as<int>();
+    if (window_size <= 0) {
+        throw std::runtime_error("stats.window_size must be greater than zero");
+    }
+    if (history_depth <= 0) {
+        throw std::runtime_error("stats.history_depth must be greater than zero");
+    }
+    stats_window_size_ = std::chrono::seconds(window_size);
     aggregator_ = std::make_unique<StatsAggregator>(std::chrono::seconds(window_size), history_depth);
 
     // 5. StatsPersistence (database)
@@ -268,10 +275,21 @@ void NetMonDaemon::run() {
     log("info", "API server ready...");
     if (capture_thread.joinable()) capture_thread.join();
 
+    std::thread window_thread;
+    if (!opts_.read_offline) {
+        window_thread = std::thread([this]() { runWindowScheduler(); });
+    }
+
     if (opts_.read_offline) {
-        aggregator_->advanceWindow();
-        persistence_->saveWindow(aggregator_->history().back());
-        log("info", "Offline mode: forced stats window persisted after capture.");
+        try {
+            aggregator_->advanceWindow();
+            persistence_->saveWindow(aggregator_->history().back());
+            log("info", "Offline mode: forced stats window persisted after capture.");
+        } catch (const std::exception& ex) {
+            log("error", "Offline statistics persistence failed: " + std::string(ex.what()));
+            running_.store(false);
+            cleanup_cv_.notify_all();
+        }
     }
 
     // API running until told to stop
@@ -281,7 +299,34 @@ void NetMonDaemon::run() {
 
     log("info", "Daemon shutting down...");
     if (cleanup_thread.joinable()) cleanup_thread.join();
+    if (window_thread.joinable()) window_thread.join();
     stopServer();
+}
+
+void NetMonDaemon::persistDueWindows(std::chrono::steady_clock::time_point now) {
+    while (auto completed = aggregator_->advanceWindow(now)) {
+        persistence_->saveWindow(*completed);
+        log("debug", "Completed statistics window persisted.");
+    }
+}
+
+void NetMonDaemon::runWindowScheduler() {
+    auto next_tick = std::chrono::steady_clock::now();
+    while (running_.load() && running_signal_.load()) {
+        try {
+            persistDueWindows(std::chrono::steady_clock::now());
+        } catch (const std::exception& ex) {
+            log("error", "Window persistence failed; stopping daemon: " + std::string(ex.what()));
+            stop();
+            return;
+        }
+
+        next_tick += stats_window_size_;
+        std::unique_lock<std::mutex> lock(cleanup_mutex_);
+        cleanup_cv_.wait_until(lock, next_tick, [this] {
+            return !running_.load() || !running_signal_.load();
+        });
+    }
 }
 
 // ===================================================================

@@ -117,6 +117,17 @@ protected:
                                const std::string& message) {
         target.log(level, message);
     }
+
+    static void persistDueWindowsAtForTest(
+        NetMonDaemon& target,
+        std::chrono::steady_clock::time_point now) {
+        target.persistDueWindows(now);
+    }
+
+    static void runWindowSchedulerForTest(NetMonDaemon& target) {
+        target.runWindowScheduler();
+    }
+
     // START DAEMON ONCE FOR ALL TESTS
     static void SetUpTestSuite() {
         test_port = 0;
@@ -240,6 +251,68 @@ std::string NetMonDaemonTest::test_password = "test_password";
 
 TEST_F(NetMonDaemonTest, DaemonStartsSuccessfully) {
 	EXPECT_NE(daemon, nullptr);
+}
+
+TEST_F(NetMonDaemonTest, PersistsEveryElapsedEmptyLiveWindow) {
+    const auto db_path = netnet::test::uniqueTempPath("netnet-window-scheduler", ".db");
+    YAML::Node config = createTestConfigNode(true);
+    config["database"]["path"] = db_path.string();
+
+    auto target = std::make_unique<NetMonDaemon>(config, "test-window-scheduler");
+    const auto simulated_now = std::chrono::steady_clock::now() + std::chrono::milliseconds(3100);
+    persistDueWindowsAtForTest(*target, simulated_now);
+
+    std::vector<AggregatedStats> windows;
+    {
+        StatsPersistence persistence(db_path.string());
+        windows = persistence.loadHistory(10);
+    }
+
+    ASSERT_EQ(windows.size(), 3u);
+    for (size_t i = 0; i < windows.size(); ++i) {
+        EXPECT_TRUE(windows[i].flows.empty());
+        EXPECT_EQ(windows[i].total_packets, 0u);
+        EXPECT_EQ(windows[i].total_bytes, 0u);
+        EXPECT_EQ(windows[i].window_size, std::chrono::seconds(1));
+        if (i > 0) {
+            EXPECT_EQ(
+                windows[i - 1].window_start - windows[i].window_start,
+                std::chrono::seconds(1));
+        }
+    }
+
+    target.reset();
+    removeDatabaseArtifacts(db_path);
+}
+
+TEST_F(NetMonDaemonTest, LiveWindowSchedulerPersistsAndStopsWithoutCapture) {
+    const auto db_path = netnet::test::uniqueTempPath("netnet-window-scheduler-thread", ".db");
+    YAML::Node config = createTestConfigNode(true);
+    config["database"]["path"] = db_path.string();
+
+    auto target = std::make_unique<NetMonDaemon>(config, "test-window-scheduler-thread");
+    target->setRunning(true);
+    std::thread scheduler([&target] { runWindowSchedulerForTest(*target); });
+
+    bool window_persisted = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    {
+        StatsPersistence persistence(db_path.string());
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (!persistence.loadHistory(10).empty()) {
+                window_persisted = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
+
+    target->stop();
+    scheduler.join();
+
+    EXPECT_TRUE(window_persisted);
+    target.reset();
+    removeDatabaseArtifacts(db_path);
 }
 
 TEST_F(NetMonDaemonTest, MetricsHistoryEndpointReturnsValidJSON) {

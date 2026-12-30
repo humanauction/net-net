@@ -39,6 +39,8 @@ private:
     friend class NetMonDaemonTest;
     void initializeFromConfig(const YAML::Node& config);
     void log(const std::string& level, const std::string& msg) const;
+    void persistDueWindows(std::chrono::steady_clock::time_point now);
+    void runWindowScheduler();
     void setupApiRoutes();
     void startServer();
     void stopServer();
@@ -69,6 +71,7 @@ private:
     PcapAdapter::Options opts_;
     std::unique_ptr<StatsAggregator> aggregator_;
     std::unique_ptr<StatsPersistence> persistence_;
+    std::chrono::seconds stats_window_size_{0};
     httplib::Server svr_;
     std::string log_file_;
     std::string log_level_;

@@ -134,7 +134,7 @@ Authorization: Bearer <api_token>
 
 ### `GET /metrics/history`
 
-Return saved aggregation windows in the requested epoch-second range. `start` and `end` are inclusive Unix timestamps; `limit` bounds the number of windows returned. Windows with no flow records are included with zero totals and an empty protocol breakdown.
+Return saved aggregation windows in the requested epoch-second range. Live capture persists completed windows on the configured `stats.window_size` cadence; offline PCAP replay persists its final forced window. `start` and `end` are inclusive Unix timestamps; `limit` bounds the number of windows returned. Windows with no flow records are included with zero totals and an empty protocol breakdown.
 
 **Headers:** Same authentication as `GET /metrics`.
 
