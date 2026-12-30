@@ -1,7 +1,64 @@
 #include "core/ConnectionTracker.h"
 #include "core/Parser.h"
+#include <algorithm>
+#include <arpa/inet.h>
+#include <array>
+#include <cstring>
 #include <mutex>
 #include <shared_mutex>
+#include <stdexcept>
+
+namespace {
+
+struct ParsedIp {
+    int family = AF_UNSPEC;
+    std::array<unsigned char, 16> bytes{};
+    size_t size = 0;
+};
+
+ParsedIp parseIp(const std::string& value) {
+    ParsedIp parsed;
+    in_addr ipv4{};
+    if (::inet_pton(AF_INET, value.c_str(), &ipv4) == 1) {
+        parsed.family = AF_INET;
+        parsed.size = sizeof(ipv4);
+        std::memcpy(parsed.bytes.data(), &ipv4, parsed.size);
+        return parsed;
+    }
+
+    in6_addr ipv6{};
+    if (::inet_pton(AF_INET6, value.c_str(), &ipv6) == 1) {
+        parsed.family = AF_INET6;
+        parsed.size = sizeof(ipv6);
+        std::memcpy(parsed.bytes.data(), &ipv6, parsed.size);
+    }
+    return parsed;
+}
+
+bool endpointLess(
+    const std::string& left_ip,
+    uint16_t left_port,
+    const std::string& right_ip,
+    uint16_t right_port) {
+    const auto left = parseIp(left_ip);
+    const auto right = parseIp(right_ip);
+    if (left.family != AF_UNSPEC && right.family != AF_UNSPEC) {
+        if (left.family != right.family) {
+            return left.family == AF_INET;
+        }
+        const int address_order = std::memcmp(left.bytes.data(), right.bytes.data(), left.size);
+        if (address_order != 0) {
+            return address_order < 0;
+        }
+    } else if (left.family != right.family) {
+        return left.family != AF_UNSPEC;
+    } else if (left_ip != right_ip) {
+        return left_ip < right_ip;
+    }
+    return left_port < right_port;
+}
+
+} // namespace
 
 bool FlowKey::operator==(const FlowKey& other) const {
     return iface == other.iface &&
@@ -31,34 +88,44 @@ ConnectionTracker::ConnectionTracker() : impl_(std::make_unique<Impl>()) {}
 
 ConnectionTracker::~ConnectionTracker() = default;
 
-void ConnectionTracker::ingest(const ParsedPacket& packet) {
-    std::shared_lock<std::shared_mutex> lock(impl_->mutex);
+FlowUpdate ConnectionTracker::ingest(const ParsedPacket& packet) {
+    const bool source_is_c2s = !endpointLess(
+        packet.network.dst_ip,
+        packet.transport.dst_port,
+        packet.network.src_ip,
+        packet.transport.src_port);
 
-    // Build FlowKey from ParsedPacket
     FlowKey key;
     key.iface = packet.meta.iface;
-    key.protocol = packet.transport.protocol;
-    key.src_ip = packet.network.src_ip;
-    key.src_port = packet.transport.src_port;
-    key.dst_ip = packet.network.dst_ip;
-    key.dst_port = packet.transport.dst_port;
+    key.protocol = packet.network.protocol;
+    if (source_is_c2s) {
+        key.src_ip = packet.network.src_ip;
+        key.src_port = packet.transport.src_port;
+        key.dst_ip = packet.network.dst_ip;
+        key.dst_port = packet.transport.dst_port;
+    } else {
+        key.src_ip = packet.network.dst_ip;
+        key.src_port = packet.transport.dst_port;
+        key.dst_ip = packet.network.src_ip;
+        key.dst_port = packet.transport.src_port;
+    }
 
+    std::unique_lock<std::shared_mutex> lock(impl_->mutex);
     auto& stats = impl_->flows[key];
-    auto now = packet.meta.timestamp;
+    const auto now = packet.meta.timestamp;
 
     if (stats.pkts_c2s == 0 && stats.pkts_s2c == 0) {
         stats.first_seen = now;
         stats.state = FlowStats::NEW;
     }
 
-    stats.last_seen = now;
+    if (stats.pkts_c2s == 0 && stats.pkts_s2c == 0) {
+        stats.last_seen = now;
+    } else {
+        stats.last_seen = std::max(stats.last_seen, now);
+    }
 
-    // Determine direction: c2s or s2c
-    // Simple heuristic: lower IP/port is "client"
-    bool is_c2s = (key.src_ip < key.dst_ip) ||
-                  (key.src_ip == key.dst_ip && key.src_port < key.dst_port);
-
-    if (is_c2s) {
+    if (source_is_c2s) {
         stats.bytes_c2s += packet.meta.cap_len;
         stats.pkts_c2s++;
     } else {
@@ -83,6 +150,8 @@ void ConnectionTracker::ingest(const ParsedPacket& packet) {
             stats.state = FlowStats::ESTABLISHED;
         }
     }
+
+    return FlowUpdate{key, stats, source_is_c2s};
 }
 
 std::unordered_map<FlowKey, FlowStats> ConnectionTracker::getActiveConnections() const {
@@ -91,8 +160,16 @@ std::unordered_map<FlowKey, FlowStats> ConnectionTracker::getActiveConnections()
 }
 
 void ConnectionTracker::cleanupIdle(std::chrono::seconds timeout) {
+    cleanupIdle(std::chrono::system_clock::now(), timeout);
+}
+
+void ConnectionTracker::cleanupIdle(
+    std::chrono::system_clock::time_point now,
+    std::chrono::seconds timeout) {
+    if (timeout < std::chrono::seconds::zero()) {
+        throw std::invalid_argument("idle timeout must not be negative");
+    }
     std::unique_lock<std::shared_mutex> lock(impl_->mutex);
-    auto now = std::chrono::system_clock::now();
 
     for (auto it = impl_->flows.begin(); it != impl_->flows.end();) {
         if (now - it->second.last_seen > timeout) {

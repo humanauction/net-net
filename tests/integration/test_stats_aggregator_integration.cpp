@@ -3,9 +3,11 @@
 #include "core/ConnectionTracker.h"
 #include "core/StatsAggregator.h"
 #include "core/Parser.h"
+#include <algorithm>
 
 TEST(StatsAggregatorIntegrationTest, AggregatesSyntheticFlows) {
     StatsAggregator agg(std::chrono::seconds(1), 5);
+    ConnectionTracker tracker;
 
     // Create 10 synthetic packets for a single flow
     for (int i = 0; i < 10; i++) {
@@ -18,21 +20,23 @@ TEST(StatsAggregatorIntegrationTest, AggregatesSyntheticFlows) {
         pkt.meta.timestamp = std::chrono::system_clock::now();
 
         // Set network layer info
-        pkt.network.src_ip = "10.0.0.1";
-        pkt.network.dst_ip = "10.0.0.2";
+        const bool forward = i % 2 == 0;
+        pkt.network.src_ip = forward ? "10.0.0.1" : "10.0.0.2";
+        pkt.network.dst_ip = forward ? "10.0.0.2" : "10.0.0.1";
         pkt.network.protocol = 6; // TCP
         pkt.network.ipv6 = false;
 
         // Set transport layer info
-        pkt.transport.src_port = 1234;
-        pkt.transport.dst_port = 80;
+        pkt.transport.src_port = forward ? 1234 : 80;
+        pkt.transport.dst_port = forward ? 80 : 1234;
         pkt.transport.protocol = 6; // TCP
         pkt.transport.tcp_flags = 0x18; // ACK + PSH
 
         // Set payload info
         pkt.payload_len = 54;
         
-        agg.ingest(pkt);
+        const FlowUpdate update = tracker.ingest(pkt);
+        agg.ingest(pkt, update);
     }
 
     agg.advanceWindow();
@@ -51,13 +55,17 @@ TEST(StatsAggregatorIntegrationTest, AggregatesSyntheticFlows) {
 
     auto it = stats.flows.find(key);
     ASSERT_TRUE(it != stats.flows.end()) << "Expected flow not found in aggregated stats";
-    EXPECT_EQ(it->second.pkts_c2s, 10);
-    EXPECT_EQ(it->second.bytes_c2s, 10 * 54);
+    ASSERT_EQ(stats.flows.size(), 1u);
+    EXPECT_EQ(it->second.pkts_c2s, 5u);
+    EXPECT_EQ(it->second.bytes_c2s, 5u * 54);
+    EXPECT_EQ(it->second.pkts_s2c, 5u);
+    EXPECT_EQ(it->second.bytes_s2c, 5u * 54);
 }
 
 // Optional: Keep the pcap test but make it skip if file is missing
 TEST(StatsAggregatorIntegrationTest, AggregatesPcapReplay) {
     StatsAggregator agg(std::chrono::seconds(1), 5);
+    ConnectionTracker tracker;
 
     char errbuf[PCAP_ERRBUF_SIZE];
     pcap_t* handle = pcap_open_offline("tests/fixtures/sample.pcap", errbuf);
@@ -83,10 +91,22 @@ TEST(StatsAggregatorIntegrationTest, AggregatesPcapReplay) {
         ParsedPacket pkt;
         if (parsePacket(data, header->caplen, meta, pkt)) {
             packet_count++;
-            agg.ingest(pkt);
+            const FlowUpdate update = tracker.ingest(pkt);
+            agg.ingest(pkt, update);
         }
     }
     pcap_close(handle);
+
+    const auto active_flows = tracker.getActiveConnections();
+    ASSERT_FALSE(active_flows.empty()) << "No flows tracked during PCAP replay";
+    const auto latest_seen = std::max_element(
+        active_flows.begin(),
+        active_flows.end(),
+        [](const auto& left, const auto& right) {
+            return left.second.last_seen < right.second.last_seen;
+        })->second.last_seen;
+    tracker.cleanupIdle(latest_seen + std::chrono::seconds(301), std::chrono::seconds(300));
+    EXPECT_TRUE(tracker.getActiveConnections().empty());
 
     agg.advanceWindow();
     const auto& history = agg.history();
@@ -100,6 +120,7 @@ TEST(StatsAggregatorIntegrationTest, AggregatesPcapReplay) {
 
 TEST(StatsAggregatorIntegrationTest, DebugFlowKey) {
     StatsAggregator agg(std::chrono::seconds(1), 5);
+    ConnectionTracker tracker;
 
     ParsedPacket pkt;
     pkt.meta.iface = "eth0";
@@ -114,7 +135,8 @@ TEST(StatsAggregatorIntegrationTest, DebugFlowKey) {
     pkt.transport.tcp_flags = 0x18;
     pkt.payload_len = 54;
 
-    agg.ingest(pkt);
+    const FlowUpdate update = tracker.ingest(pkt);
+    agg.ingest(pkt, update);
 
     const auto& stats = agg.currentStats();
     

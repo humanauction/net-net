@@ -5,11 +5,17 @@
 #include <arpa/inet.h>
 #include <cstring>
 
+static void ingest_packet(
+    StatsAggregator& aggregator,
+    ConnectionTracker& tracker,
+    const ParsedPacket& packet);
+
 [[maybe_unused]] static ParsedPacket make_udp_packet(const std::string& iface, const std::string& src_ip, uint16_t src_port,
                                    const std::string& dst_ip, uint16_t dst_port, uint64_t ts_offset = 0) {
     uint8_t pkt[42] = {0};
     pkt[12] = 0x08; pkt[13] = 0x00; // Ethertype IPv4
     pkt[14] = 0x45; // IPv4 header, IHL=5
+    pkt[16] = 0x00; pkt[17] = 0x1c; // Total IPv4 length
     pkt[23] = 17;   // Protocol UDP
     in_addr src_addr; inet_pton(AF_INET, src_ip.c_str(), &src_addr);
     memcpy(pkt + 26, &src_addr, 4);
@@ -17,6 +23,7 @@
     memcpy(pkt + 30, &dst_addr, 4);
     pkt[34] = src_port >> 8; pkt[35] = src_port & 0xFF;
     pkt[36] = dst_port >> 8; pkt[37] = dst_port & 0xFF;
+    pkt[38] = 0x00; pkt[39] = 0x08;
 
     PacketMeta meta;
     meta.iface = iface;
@@ -36,6 +43,7 @@
 // TEST Basic ingestion and aggregation
 TEST(StatsAggregatorTest, AggregatesFlowsAndHistory) {
     StatsAggregator agg(std::chrono::seconds(1), 3);
+    ConnectionTracker tracker;
 
     ParsedPacket pkt1;
     pkt1.meta.iface = "eth0";
@@ -49,11 +57,11 @@ TEST(StatsAggregatorTest, AggregatesFlowsAndHistory) {
     pkt1.payload_len = 100;
 
     // Ingest into window 0
-    agg.ingest(pkt1);
+    ingest_packet(agg, tracker, pkt1);
     agg.advanceWindow();  // Save window 0 to history
 
     // Ingest into window 1
-    agg.ingest(pkt1);
+    ingest_packet(agg, tracker, pkt1);
     agg.advanceWindow();  // Save window 1 to history
 
     // 2 completed windows in history
@@ -70,6 +78,7 @@ TEST(StatsAggregatorTest, AggregatesFlowsAndHistory) {
 // TEST Circular buffer overwriting old windows
 TEST(StatsAggregatorTest, CircularBufferOrder) {
     StatsAggregator agg(std::chrono::seconds(1), 2);  // depth=2
+    ConnectionTracker tracker;
 
     ParsedPacket pkt;
     pkt.meta.iface = "eth0";
@@ -83,11 +92,11 @@ TEST(StatsAggregatorTest, CircularBufferOrder) {
     pkt.payload_len = 50;
 
     // Window 0
-    agg.ingest(pkt);
+    ingest_packet(agg, tracker, pkt);
     agg.advanceWindow();
 
     // Window 1
-    agg.ingest(pkt);
+    ingest_packet(agg, tracker, pkt);
     agg.advanceWindow();
 
     auto history = agg.history();
@@ -126,12 +135,22 @@ static ParsedPacket make_packet(
     return pkt;
 }
 
+static void ingest_packet(
+    StatsAggregator& aggregator,
+    ConnectionTracker& tracker,
+    const ParsedPacket& packet) {
+    const FlowUpdate update = tracker.ingest(packet);
+    aggregator.ingest(packet, update);
+}
+
 // TEST Direction uses numeric IP ordering, not lexicographic
 TEST(StatsAggregatorTest, DirectionUsesNumericIpOrderingNotLexicographic) {
     StatsAggregator agg(std::chrono::seconds(1), 3);
+    ConnectionTracker tracker;
 
     // Numeric: 10.0.0.9 < 10.0.0.10, so this should be c2s.
-    agg.ingest(make_packet("eth0", "10.0.0.9", 1234, "10.0.0.10", 80, /*tcp*/6, /*flags*/0, 60, 1));
+    ingest_packet(agg, tracker, make_packet(
+        "eth0", "10.0.0.9", 1234, "10.0.0.10", 80, /*tcp*/6, /*flags*/0, 60, 1));
 
     FlowKey key;
     key.iface = "eth0";
@@ -152,13 +171,14 @@ TEST(StatsAggregatorTest, DirectionUsesNumericIpOrderingNotLexicographic) {
 // TEST currentStats before any advanceWindow is live current
 TEST(StatsAggregatorTest, CurrentStatsBeforeAnyAdvanceIsLiveCurrent) {
     StatsAggregator agg(std::chrono::seconds(1), 3);
+    ConnectionTracker tracker;
 
     // count==0 path: should return impl_->current
     EXPECT_TRUE(agg.history().empty());
     EXPECT_TRUE(agg.currentStats().flows.empty());
 
     auto pkt = make_packet("eth0", "10.0.0.1", 1234, "10.0.0.2", 80, /*tcp*/6, /*flags*/0, /*cap*/60, /*ts*/1);
-    agg.ingest(pkt);
+    ingest_packet(agg, tracker, pkt);
 
     const auto& current = agg.currentStats();
     EXPECT_EQ(current.flows.size(), 1u);
@@ -184,6 +204,7 @@ TEST(StatsAggregatorTest, CurrentStatsBeforeAnyAdvanceIsLiveCurrent) {
 // TEST AdvanceWindow creates new window and saves old one
 TEST(StatsAggregatorTest, AdvanceWindowSeparatesWindows) {
     StatsAggregator agg(std::chrono::seconds(1), 3);
+    ConnectionTracker tracker;
 
     FlowKey key;
     key.iface = "eth0";
@@ -194,11 +215,11 @@ TEST(StatsAggregatorTest, AdvanceWindowSeparatesWindows) {
     key.dst_port = 53;
 
     // Window 0: cap_len=60
-    agg.ingest(make_packet("eth0", "1.1.1.1", 5000, "2.2.2.2", 53, /*udp*/17, 0, 60, 10));
+    ingest_packet(agg, tracker, make_packet("eth0", "1.1.1.1", 5000, "2.2.2.2", 53, /*udp*/17, 0, 60, 10));
     agg.advanceWindow();
 
     // Window 1: cap_len=10 (should not accumulate with previous window)
-    agg.ingest(make_packet("eth0", "1.1.1.1", 5000, "2.2.2.2", 53, /*udp*/17, 0, 10, 11));
+    ingest_packet(agg, tracker, make_packet("eth0", "1.1.1.1", 5000, "2.2.2.2", 53, /*udp*/17, 0, 10, 11));
     agg.advanceWindow();
 
     auto hist = agg.history();
@@ -218,18 +239,19 @@ TEST(StatsAggregatorTest, AdvanceWindowSeparatesWindows) {
 // TEST Direction branch can hit s2c
 TEST(StatsAggregatorTest, DirectionBranchCanHitS2C) {
     StatsAggregator agg(std::chrono::seconds(1), 3);
+    ConnectionTracker tracker;
 
-    // Make src_ip > dst_ip lexicographically so is_c2s becomes false.
+    // The packet direction is opposite the canonical numeric endpoint order.
     auto pkt = make_packet("eth0", "9.9.9.9", 1234, "1.1.1.1", 80, /*udp*/17, 0, 42, 1);
-    agg.ingest(pkt);
+    ingest_packet(agg, tracker, pkt);
 
     FlowKey key;
     key.iface = "eth0";
     key.protocol = 17;
-    key.src_ip = "9.9.9.9";
-    key.src_port = 1234;
-    key.dst_ip = "1.1.1.1";
-    key.dst_port = 80;
+    key.src_ip = "1.1.1.1";
+    key.src_port = 80;
+    key.dst_ip = "9.9.9.9";
+    key.dst_port = 1234;
 
     const auto& current = agg.currentStats();
     auto it = current.flows.find(key);
@@ -247,6 +269,7 @@ TEST(StatsAggregatorTest, DirectionBranchCanHitS2C) {
 // TEST TCP state transitions: SYN -> ACK -> FIN
 TEST(StatsAggregatorTest, TcpStateTransitionsSynAckFin) {
     StatsAggregator agg(std::chrono::seconds(1), 3);
+    ConnectionTracker tracker;
 
     FlowKey key;
     key.iface = "eth0";
@@ -257,7 +280,7 @@ TEST(StatsAggregatorTest, TcpStateTransitionsSynAckFin) {
     key.dst_port = 2222;
 
     // SYN sets NEW
-    agg.ingest(make_packet("eth0", "10.0.0.1", 1111, "10.0.0.2", 2222, /*tcp*/6, /*SYN*/0x02, 60, 1));
+    ingest_packet(agg, tracker, make_packet("eth0", "10.0.0.1", 1111, "10.0.0.2", 2222, /*tcp*/6, /*SYN*/0x02, 60, 1));
     {
         const auto current = agg.currentStats();
         auto it = current.flows.find(key);
@@ -266,7 +289,7 @@ TEST(StatsAggregatorTest, TcpStateTransitionsSynAckFin) {
     }
 
     // ACK should move NEW -> ESTABLISHED
-    agg.ingest(make_packet("eth0", "10.0.0.1", 1111, "10.0.0.2", 2222, /*tcp*/6, /*ACK*/0x10, 60, 2));
+    ingest_packet(agg, tracker, make_packet("eth0", "10.0.0.1", 1111, "10.0.0.2", 2222, /*tcp*/6, /*ACK*/0x10, 60, 2));
     {
         const auto current = agg.currentStats();
         auto it = current.flows.find(key);
@@ -275,7 +298,7 @@ TEST(StatsAggregatorTest, TcpStateTransitionsSynAckFin) {
     }
 
     // FIN sets CLOSING
-    agg.ingest(make_packet("eth0", "10.0.0.1", 1111, "10.0.0.2", 2222, /*tcp*/6, /*FIN*/0x01, 60, 3));
+    ingest_packet(agg, tracker, make_packet("eth0", "10.0.0.1", 1111, "10.0.0.2", 2222, /*tcp*/6, /*FIN*/0x01, 60, 3));
     {
         const auto current = agg.currentStats();
         auto it = current.flows.find(key);
@@ -290,8 +313,9 @@ TEST(StatsAggregatorTest, AdvancesOnlyAtElapsedWindowBoundaries) {
     const auto start = WallClock::time_point(std::chrono::seconds(1000));
     const auto steady_start = MonotonicClock::time_point(std::chrono::seconds(50));
     StatsAggregator agg(std::chrono::seconds(2), 4, start, steady_start);
+    ConnectionTracker tracker;
 
-    agg.ingest(make_packet(
+    ingest_packet(agg, tracker, make_packet(
         "eth0", "10.0.0.1", 1234, "10.0.0.2", 80, 6, 0x10, 60, 1001));
 
     EXPECT_FALSE(agg.advanceWindow(steady_start + std::chrono::milliseconds(1999)));
@@ -326,10 +350,11 @@ TEST(StatsAggregatorTest, RejectsInvalidWindowConfiguration) {
 
 TEST(StatsAggregatorTest, CurrentStatsSnapshotIsIndependentOfLaterIngestion) {
     StatsAggregator agg(std::chrono::seconds(1), 2);
-    agg.ingest(make_packet("eth0", "10.0.0.1", 1234, "10.0.0.2", 80, 6, 0, 60, 1));
+    ConnectionTracker tracker;
+    ingest_packet(agg, tracker, make_packet("eth0", "10.0.0.1", 1234, "10.0.0.2", 80, 6, 0, 60, 1));
 
     const AggregatedStats snapshot = agg.currentStats();
-    agg.ingest(make_packet("eth0", "10.0.0.1", 1234, "10.0.0.2", 80, 6, 0, 40, 2));
+    ingest_packet(agg, tracker, make_packet("eth0", "10.0.0.1", 1234, "10.0.0.2", 80, 6, 0, 40, 2));
 
     EXPECT_EQ(snapshot.total_packets, 1u);
     EXPECT_EQ(snapshot.total_bytes, 60u);

@@ -146,6 +146,22 @@ void NetMonDaemon::initializeFromConfig(const YAML::Node& config) {
     
     pcap_ = std::make_unique<PcapAdapter>(opts);
 
+    tracker_ = std::make_unique<ConnectionTracker>();
+    if (config["tracking"] && config["tracking"]["idle_timeout"]) {
+        const int idle_timeout = config["tracking"]["idle_timeout"].as<int>();
+        if (idle_timeout <= 0) {
+            throw std::runtime_error("tracking.idle_timeout must be greater than zero");
+        }
+        flow_idle_timeout_ = std::chrono::seconds(idle_timeout);
+    }
+    if (config["tracking"] && config["tracking"]["cleanup_interval"]) {
+        const int cleanup_interval = config["tracking"]["cleanup_interval"].as<int>();
+        if (cleanup_interval <= 0) {
+            throw std::runtime_error("tracking.cleanup_interval must be greater than zero");
+        }
+        flow_cleanup_interval_ = std::chrono::seconds(cleanup_interval);
+    }
+
     // 4. StatsAggregator
     if (!config["stats"] || !config["stats"]["window_size"] || !config["stats"]["history_depth"]) {
         throw std::runtime_error("Missing required 'stats.window_size' or 'stats.history_depth' in config");
@@ -224,7 +240,8 @@ void NetMonDaemon::run() {
             pcap_->startCapture([this](const PacketMeta& meta, const uint8_t* data, size_t len) {
                 ParsedPacket pkt;
                 if (parsePacket(data, len, meta, pkt)) {
-                    aggregator_->ingest(pkt);
+                    const FlowUpdate flow_update = tracker_->ingest(pkt);
+                    aggregator_->ingest(pkt, flow_update);
                     log("debug", "Packet parsed and ingested");
                 }
             });
@@ -311,19 +328,31 @@ void NetMonDaemon::persistDueWindows(std::chrono::steady_clock::time_point now) 
 }
 
 void NetMonDaemon::runWindowScheduler() {
-    auto next_tick = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    auto next_tick = now;
+    auto next_cleanup = now;
     while (running_.load() && running_signal_.load()) {
+        const auto tick_time = std::chrono::steady_clock::now();
         try {
-            persistDueWindows(std::chrono::steady_clock::now());
+            persistDueWindows(tick_time);
+            if (tick_time >= next_cleanup) {
+                tracker_->cleanupIdle(flow_idle_timeout_);
+                do {
+                    next_cleanup += flow_cleanup_interval_;
+                } while (next_cleanup <= tick_time);
+            }
         } catch (const std::exception& ex) {
-            log("error", "Window persistence failed; stopping daemon: " + std::string(ex.what()));
+            log("error", "Window scheduler failed; stopping daemon: " + std::string(ex.what()));
             stop();
             return;
         }
 
-        next_tick += stats_window_size_;
+        while (next_tick <= tick_time) {
+            next_tick += stats_window_size_;
+        }
+        const auto wake_time = std::min(next_tick, next_cleanup);
         std::unique_lock<std::mutex> lock(cleanup_mutex_);
-        cleanup_cv_.wait_until(lock, next_tick, [this] {
+        cleanup_cv_.wait_until(lock, wake_time, [this] {
             return !running_.load() || !running_signal_.load();
         });
     }

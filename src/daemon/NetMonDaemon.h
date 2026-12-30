@@ -69,9 +69,12 @@ private:
     std::map<std::string, std::string> user_credentials_;
     std::unique_ptr<PcapAdapter> pcap_;
     PcapAdapter::Options opts_;
+    std::unique_ptr<ConnectionTracker> tracker_;
     std::unique_ptr<StatsAggregator> aggregator_;
     std::unique_ptr<StatsPersistence> persistence_;
     std::chrono::seconds stats_window_size_{0};
+    std::chrono::seconds flow_idle_timeout_{300};
+    std::chrono::seconds flow_cleanup_interval_{60};
     httplib::Server svr_;
     std::string log_file_;
     std::string log_level_;

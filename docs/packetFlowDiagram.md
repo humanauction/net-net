@@ -5,8 +5,7 @@ flowchart TD
     Start[Network Interface / PCAP File] --> Adapter[PcapAdapter]
     Adapter -->|Raw Packet + PacketMeta| Parser[Parser]
     Parser -->|ParsedPacket| Tracker[ConnectionTracker]
-    Parser -->|ParsedPacket| Aggregator[StatsAggregator]
-    Tracker -->|Flow Updates| Aggregator
+    Tracker -->|FlowUpdate + ParsedPacket| Aggregator[StatsAggregator]
     Aggregator -->|Windowed Stats| Persistence[(StatsPersistence<br/>SQLite)]
     Aggregator -->|Current Metrics| API[REST API<br/>/metrics]
     API --> Client[UI / Webhook / CLI]

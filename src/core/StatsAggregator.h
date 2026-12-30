@@ -41,7 +41,7 @@ public:
         std::chrono::system_clock::time_point window_start = std::chrono::system_clock::now(),
         std::chrono::steady_clock::time_point steady_start = std::chrono::steady_clock::now());
 
-    void ingest(const ParsedPacket& packet);
+    void ingest(const ParsedPacket& packet, const FlowUpdate& flow_update);
 
     // Close one elapsed window using monotonic time. Repeated calls catch up one window at a time.
     std::optional<AggregatedStats> advanceWindow(std::chrono::steady_clock::time_point now);

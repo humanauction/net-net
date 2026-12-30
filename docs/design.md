@@ -30,9 +30,9 @@ Deep DPI or protocol fingerprinting.
 
 ## Architecture overview
 
-Adapter layer: abstracts capture backend (PcapAdapter, RawSocketAdapter).
+Adapter layer: abstracts capture backend (PcapAdapter, RawSocketAdapter) and reports the normalized capture link type. The parser supports Ethernet II with bounded VLAN tags, raw IP, BSD null/loopback, and Linux cooked v1/v2 frames; unsupported PCAP link types fail capture setup explicitly.
 
-Parser: converts raw frames into ParsedPacket objects.
+Parser: bounds-checks link, IPv4/IPv6, extension, fragment, and transport headers before producing ParsedPacket metadata. Non-initial IP fragments are rejected rather than being misattributed to a zero-port flow; packet payload is not retained by aggregation.
 
 ConnectionTracker: maintains active flows and states.
 
@@ -63,9 +63,9 @@ UI: Qt dashboard subscribes to metrics via local socket/REST/WebSocket.
 
 3. Parser runs on packet, produces ParsedPacket or error.
 
-4. ConnectionTracker ingests ParsedPacket to update flows.
+4. ConnectionTracker ingests ParsedPacket and returns the canonical bidirectional flow key, direction, and updated state.
 
-5. StatsAggregator receives parsed packets and updates the current window.
+5. StatsAggregator consumes the packet and tracker update, keeping window-scoped counters without duplicating flow identity or state logic.
 
 6. Expose metrics via API or signals to UI.
 
@@ -79,6 +79,7 @@ UI: Qt dashboard subscribes to metrics via local socket/REST/WebSocket.
 
 - The caller schedules rotation using a monotonic timer and supplies its `steady_clock` time point. Window timestamps remain wall-clock values anchored at construction and advance by the configured duration, independent of wall-clock adjustments. Each timed rotation closes at most one elapsed window; repeated calls catch up missed intervals one window at a time. The no-argument rotation is available for deterministic replay and explicit flushes.
 - In live daemon mode, a stoppable `steady_clock` scheduler catches up and persists every elapsed window, including empty windows. Persistence errors are logged and stop the daemon rather than silently discarding the failed window.
+- The live daemon owns one ConnectionTracker on the ingest path. Its synchronized canonical flow state supplies direction and TCP state to the window aggregator; idle flows expire according to `tracking.idle_timeout` and are checked at `tracking.cleanup_interval`.
 - Offline PCAP replay does not start the live scheduler; it retains the existing forced final-window persistence after replay completes.
 
 ## Window persistence

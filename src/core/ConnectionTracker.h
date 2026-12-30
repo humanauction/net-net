@@ -37,6 +37,12 @@ struct FlowStats {
     enum State { NEW, ESTABLISHED, CLOSING, CLOSED } state = NEW;
 };
 
+struct FlowUpdate {
+    FlowKey key;
+    FlowStats stats;
+    bool source_is_c2s = true;
+};
+
 // Forward declare ParsedPacket (defined in Parser.h)
 struct ParsedPacket;
 
@@ -46,13 +52,16 @@ public:
     ~ConnectionTracker();
 
     // Stage 2: ingest ParsedPacket from Parser
-    void ingest(const ParsedPacket& packet);
+    FlowUpdate ingest(const ParsedPacket& packet);
     
     // Stage 2: getActiveConnections
     std::unordered_map<FlowKey, FlowStats> getActiveConnections() const;
     
     // Cleanup idle flows
     void cleanupIdle(std::chrono::seconds timeout = std::chrono::seconds(300));
+    void cleanupIdle(
+        std::chrono::system_clock::time_point now,
+        std::chrono::seconds timeout);
 
 private:
     struct Impl;
