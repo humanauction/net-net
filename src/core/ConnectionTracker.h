@@ -71,6 +71,9 @@ public:
     
     // Stage 2: getActiveConnections
     std::unordered_map<FlowKey, FlowStats> getActiveConnections() const;
+
+    // Number of incomplete TCP handshakes removed by idle cleanup.
+    uint64_t getTimedOutTcpHandshakes() const;
     
     // Cleanup idle flows
     void cleanupIdle(std::chrono::seconds timeout = std::chrono::seconds(300));

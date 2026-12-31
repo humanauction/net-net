@@ -125,7 +125,7 @@ Authorization: Bearer <api_token>
 }
 ```
 
-For TCP flows, `state` reflects observed flags: `syn_sent`, `syn_ack_received`, `established`, `midstream`, `closing`, `closed`, or `reset`. A bare ACK seen first is `midstream`; a SYN+ACK seen first infers the initiator from its direction. `closed` requires FINs observed from both directions, while an RST sets `reset`. Non-TCP flows are reported as `established`. Entries remain in `active_flows` until idle cleanup, so `state` describes the observed protocol lifecycle rather than whether the tracker currently retains the entry. This is packet-observation state, not a complete TCP implementation: handshake timeouts, sequence-based retransmission detection, and tuple-reuse disambiguation are not provided. The state is in-memory and is not included in persisted aggregation windows.
+For TCP flows, `state` reflects observed flags: `syn_sent`, `syn_ack_received`, `established`, `midstream`, `closing`, `closed`, or `reset`. A bare ACK seen first is `midstream`; a SYN+ACK seen first infers the initiator from its direction. `closed` requires FINs observed from both directions, while an RST sets `reset`. Non-TCP flows are reported as `established`. Entries remain in `active_flows` until idle cleanup, so `state` describes the observed protocol lifecycle rather than whether the tracker currently retains the entry. Idle cleanup counts a flow as an incomplete handshake timeout when its last observed packet is older than `tracking.idle_timeout` and its state is `syn_sent` or `syn_ack_received`; this aggregate count is exposed by the health endpoints below. It does not measure elapsed time from the original SYN independently of later packets, detect retransmissions by sequence number, or disambiguate tuple reuse. The state is in-memory and is not included in persisted aggregation windows.
 
 **Response (401 Unauthorized):**
 
@@ -176,7 +176,7 @@ Expose capture quality, packet pipeline, and daemon health counters in OpenMetri
 
 **Response content type:** `application/openmetrics-text; version=1.0.0; charset=utf-8`
 
-The response contains fixed-name counter and gauge families and ends with `# EOF`. It exports `netnet_capture_packets_received_total`, `netnet_capture_packets_dropped_total`, `netnet_capture_stats_available`, `netnet_capture_drop_rate_percent`, the `netnet_packets_*_total` pipeline counters described for [`GET /api/system-health`](#get-apisystem-health), and the `netnet_uptime_seconds`, `netnet_active_flows`, and `netnet_capture_running` gauges. No interface or packet-derived labels are emitted. Counter values remain in memory since daemon startup and reset on process restart. Unavailable capture statistics are represented by zero-valued capture counters and drop rate together with `netnet_capture_stats_available 0`.
+The response contains fixed-name counter and gauge families and ends with `# EOF`. It exports `netnet_capture_packets_received_total`, `netnet_capture_packets_dropped_total`, `netnet_capture_stats_available`, `netnet_capture_drop_rate_percent`, the `netnet_packets_*_total` pipeline counters described for [`GET /api/system-health`](#get-apisystem-health), `netnet_tcp_handshakes_timed_out_total`, and the `netnet_uptime_seconds`, `netnet_active_flows`, and `netnet_capture_running` gauges. The handshake counter increments once for each TCP flow idle cleanup removes while its state is `syn_sent` or `syn_ack_received`. No interface or packet-derived labels are emitted. Counter values remain in memory since daemon startup and reset on process restart; they are not persisted.
 
 The endpoint is authenticated and follows the configured API bind address. It has no built-in TLS; keep it loopback-bound or protect non-loopback access with a TLS-terminating front end.
 
@@ -209,6 +209,7 @@ Return capture and packet-pipeline counters. The endpoint requires the same API-
   "packets_parse_failed": 0,
   "packets_ingested": 998,
   "packets_ingest_failed": 0,
+  "tcp_handshakes_timed_out": 0,
   "active_flows": 12,
   "capture_running": true,
   "interface": "en0",
@@ -219,7 +220,7 @@ Return capture and packet-pipeline counters. The endpoint requires the same API-
 - `packets_received` and `packets_dropped` come from libpcap's capture statistics; platform support and meanings vary. `capture_stats_available` is false when libpcap cannot provide them. In that case the numeric fields and `drop_rate` are zero placeholders, not evidence that no capture loss occurred.
 - `drop_rate` is `packets_dropped / packets_received * 100` when statistics are available and the received count is nonzero; otherwise it is zero.
 - `packets_delivered` counts packets passed to the daemon callback. `packets_parsed` counts parser-accepted packets; `packets_parse_rejected` includes malformed, truncated, unsupported, or intentionally skipped packet formats, while parser exceptions are counted separately. `packets_ingested` counts packets successfully applied to both the tracker and aggregator; tracker or aggregator exceptions are counted separately. Processing exceptions are logged without packet content.
-- Pipeline counters are cumulative in-memory counts since daemon startup. They are not written to SQLite and reset on process restart. They contain counts only, not addresses or packet content.
+- Pipeline counters and `tcp_handshakes_timed_out` are cumulative in-memory counts since daemon startup. The handshake timeout counter counts TCP flows removed by idle cleanup in `syn_sent` or `syn_ack_received`; it is not a sequence-aware handshake failure detector. These values are not written to SQLite and reset on process restart. They contain counts only, not addresses or packet content.
 - The endpoint is authenticated and follows the configured API bind address. The default loopback bind limits network exposure. The API does not provide TLS itself; use a protected local deployment or a TLS-terminating front end before exposing it beyond loopback.
 
 ---

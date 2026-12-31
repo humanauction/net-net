@@ -4,6 +4,7 @@
 #include <arpa/inet.h>
 #include <array>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <shared_mutex>
 #include <stdexcept>
@@ -161,6 +162,7 @@ const char* flowStateName(FlowStats::State state) noexcept {
 
 struct ConnectionTracker::Impl {
     std::unordered_map<FlowKey, FlowStats> flows;
+    uint64_t timed_out_tcp_handshakes = 0;
     mutable std::shared_mutex mutex;
 };
 
@@ -228,6 +230,11 @@ std::unordered_map<FlowKey, FlowStats> ConnectionTracker::getActiveConnections()
     return impl_->flows;
 }
 
+uint64_t ConnectionTracker::getTimedOutTcpHandshakes() const {
+    std::shared_lock<std::shared_mutex> lock(impl_->mutex);
+    return impl_->timed_out_tcp_handshakes;
+}
+
 void ConnectionTracker::cleanupIdle(std::chrono::seconds timeout) {
     cleanupIdle(std::chrono::system_clock::now(), timeout);
 }
@@ -242,6 +249,12 @@ void ConnectionTracker::cleanupIdle(
 
     for (auto it = impl_->flows.begin(); it != impl_->flows.end();) {
         if (now - it->second.last_seen > timeout) {
+            const auto state = it->second.state;
+            if (it->first.protocol == 6 &&
+                (state == FlowStats::SYN_SENT || state == FlowStats::SYN_ACK_RECEIVED) &&
+                impl_->timed_out_tcp_handshakes < std::numeric_limits<uint64_t>::max()) {
+                ++impl_->timed_out_tcp_handshakes;
+            }
             it = impl_->flows.erase(it);
         } else {
             ++it;

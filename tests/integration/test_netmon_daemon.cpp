@@ -1309,6 +1309,7 @@ TEST_F(NetMonDaemonTest, SystemHealthEndpointReturnsValidJSON) {
     EXPECT_TRUE(j.contains("packets_parse_failed"));
     EXPECT_TRUE(j.contains("packets_ingested"));
     EXPECT_TRUE(j.contains("packets_ingest_failed"));
+    EXPECT_TRUE(j.contains("tcp_handshakes_timed_out"));
     EXPECT_TRUE(j.contains("active_flows"));
     EXPECT_TRUE(j.contains("capture_running"));
     EXPECT_TRUE(j.contains("interface"));
@@ -1325,6 +1326,7 @@ TEST_F(NetMonDaemonTest, SystemHealthEndpointReturnsValidJSON) {
     EXPECT_EQ(j["packets_parsed"].get<uint64_t>(),
               j["packets_ingested"].get<uint64_t>() +
               j["packets_ingest_failed"].get<uint64_t>());
+    EXPECT_EQ(j["tcp_handshakes_timed_out"].get<uint64_t>(), 0u);
 }
 
 TEST_F(NetMonDaemonTest, SystemHealthRequiresAuth) {
@@ -1349,7 +1351,8 @@ TEST_F(NetMonDaemonTest, OpenMetricsEndpointReturnsValidResponse) {
         "netnet_packets_parse_rejected_total",
         "netnet_packets_parse_failed_total",
         "netnet_packets_ingested_total",
-        "netnet_packets_ingest_failed_total"
+        "netnet_packets_ingest_failed_total",
+        "netnet_tcp_handshakes_timed_out_total"
     };
     for (const auto& metric : counter_families) {
         EXPECT_NE(res->body.find("# TYPE " + metric + " counter\n"), std::string::npos);
@@ -1377,6 +1380,9 @@ TEST_F(NetMonDaemonTest, OpenMetricsEndpointReturnsValidResponse) {
               std::string::npos);
     EXPECT_NE(res->body.find(std::string("netnet_capture_stats_available ") +
                              (health["capture_stats_available"].get<bool>() ? "1" : "0")),
+              std::string::npos);
+    EXPECT_NE(res->body.find("netnet_tcp_handshakes_timed_out_total " +
+                             std::to_string(health["tcp_handshakes_timed_out"].get<uint64_t>())),
               std::string::npos);
 }
 

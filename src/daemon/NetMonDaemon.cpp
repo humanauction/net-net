@@ -540,6 +540,9 @@ void NetMonDaemon::setupApiRoutes() {
         write_counter("netnet_packets_ingest_failed_total",
                       "Packet tracker or aggregator calls that raised an exception.",
                       packets_ingest_failed_.load(std::memory_order_relaxed));
+        write_counter("netnet_tcp_handshakes_timed_out_total",
+                      "Incomplete TCP handshakes removed by idle flow cleanup.",
+                      tracker_->getTimedOutTcpHandshakes());
         write_gauge("netnet_uptime_seconds", "Daemon uptime in seconds.",
                     static_cast<double>(uptime));
         write_gauge("netnet_active_flows", "Number of flows in the current aggregation window.",
@@ -942,6 +945,7 @@ void NetMonDaemon::setupApiRoutes() {
                 {"packets_parse_failed", packets_parse_failed_.load(std::memory_order_relaxed)},
                 {"packets_ingested", packets_ingested_.load(std::memory_order_relaxed)},
                 {"packets_ingest_failed", packets_ingest_failed_.load(std::memory_order_relaxed)},
+                {"tcp_handshakes_timed_out", tracker_->getTimedOutTcpHandshakes()},
                 {"active_flows", stats.flows.size()},
                 {"capture_running", running_.load()},
                 {"interface", pcap_->source()},

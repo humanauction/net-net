@@ -76,6 +76,6 @@ Build a production-like, Linux-first sensor that can be developed on macOS. The 
 - A central multi-site UI/control plane.
 - ML-based detection without labelled data, explainability, and false-positive controls.
 
-## Recommended next implementation slice
+## Current implementation status
 
-Phase 0 foundations, initial authenticated capture/pipeline OpenMetrics families, and TCP lifecycle state visibility are implemented. The next slice is bounded handshake-timeout accounting with deterministic packet timestamps and aggregate health signals. Do not infer sequence-based retransmissions from flags alone.
+Phase 0 foundations, authenticated capture/pipeline OpenMetrics families, TCP lifecycle state visibility, and bounded handshake-timeout accounting are implemented. The timeout counter uses deterministic packet timestamps through the existing idle-cleanup path and is exposed as an aggregate health signal. It counts only expired `SYN_SENT` and `SYN_ACK_RECEIVED` flows; do not infer sequence-based retransmissions from flags alone.

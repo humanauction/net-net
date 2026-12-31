@@ -10,6 +10,7 @@
 // Helper: build a synthetic TCP packet and parse it
 static ParsedPacket make_tcp_packet(const std::string& iface, const std::string& src_ip, uint16_t src_port,
                                    const std::string& dst_ip, uint16_t dst_port, uint8_t flags, uint64_t ts_offset = 0) {
+    constexpr int64_t base_timestamp = 1700000000;
     uint8_t pkt[54] = {0};
     pkt[12] = 0x08; pkt[13] = 0x00; // Ethertype IPv4
     pkt[14] = 0x45; // IPv4 header, IHL=5
@@ -31,7 +32,8 @@ static ParsedPacket make_tcp_packet(const std::string& iface, const std::string&
     meta.iface = iface;
     meta.cap_len = 54;
     meta.orig_len = 54;
-    meta.timestamp = std::chrono::system_clock::now() + std::chrono::seconds(ts_offset);
+    meta.timestamp = std::chrono::system_clock::time_point{
+        std::chrono::seconds(base_timestamp + static_cast<int64_t>(ts_offset))};
 
     ParsedPacket out;
     EXPECT_TRUE(parsePacket(pkt, 54, meta, out));
@@ -117,6 +119,47 @@ TEST(ConnectionTrackerIntegration, TcpThreeWayHandshakeTracksInitiatorDirection)
     EXPECT_EQ(syn_update.key, ack_update.key);
     EXPECT_EQ(ack_update.stats.state, FlowStats::ESTABLISHED);
     EXPECT_EQ(std::string(flowStateName(ack_update.stats.state)), "established");
+}
+
+TEST(ConnectionTrackerIntegration, CountsOnlyExpiredIncompleteTcpHandshakes) {
+    ConnectionTracker tracker;
+
+    const auto completed_syn = make_tcp_packet(
+        "eth0", "10.0.0.1", 10001, "10.0.0.2", 80, 0x02, 0);
+    const auto completed_syn_ack = make_tcp_packet(
+        "eth0", "10.0.0.2", 80, "10.0.0.1", 10001, 0x12, 1);
+    const auto completed_ack = make_tcp_packet(
+        "eth0", "10.0.0.1", 10001, "10.0.0.2", 80, 0x10, 2);
+    const auto incomplete_syn = make_tcp_packet(
+        "eth0", "10.0.0.1", 10002, "10.0.0.2", 80, 0x02, 5);
+    const auto expired_syn = make_tcp_packet(
+        "eth0", "10.0.0.1", 10003, "10.0.0.2", 80, 0x02, 0);
+    const auto expired_syn_ack = make_tcp_packet(
+        "eth0", "10.0.0.2", 80, "10.0.0.1", 10004, 0x12, 0);
+
+    const auto completed = tracker.ingest(completed_syn);
+    tracker.ingest(completed_syn_ack);
+    EXPECT_EQ(tracker.ingest(completed_ack).stats.state, FlowStats::ESTABLISHED);
+    const auto incomplete = tracker.ingest(incomplete_syn);
+    EXPECT_EQ(incomplete.stats.state, FlowStats::SYN_SENT);
+    EXPECT_EQ(tracker.ingest(expired_syn).stats.state, FlowStats::SYN_SENT);
+    EXPECT_EQ(tracker.ingest(expired_syn_ack).stats.state, FlowStats::SYN_ACK_RECEIVED);
+
+    const auto cleanup_time =
+        completed_syn.meta.timestamp + std::chrono::seconds(10);
+    tracker.cleanupIdle(cleanup_time, std::chrono::seconds(5));
+
+    EXPECT_EQ(tracker.getTimedOutTcpHandshakes(), 2u);
+    const auto remaining = tracker.getActiveConnections();
+    ASSERT_EQ(remaining.size(), 1u);
+    EXPECT_EQ(remaining.at(incomplete.key).state, FlowStats::SYN_SENT);
+
+    tracker.cleanupIdle(cleanup_time, std::chrono::seconds(5));
+    EXPECT_EQ(tracker.getTimedOutTcpHandshakes(), 2u);
+
+    tracker.cleanupIdle(cleanup_time + std::chrono::seconds(1), std::chrono::seconds(5));
+    EXPECT_EQ(tracker.getTimedOutTcpHandshakes(), 3u);
+    EXPECT_TRUE(tracker.getActiveConnections().empty());
 }
 
 TEST(ConnectionTrackerIntegration, FirstSeenSynAckInfersInitiatorForMidCapture) {
