@@ -1298,7 +1298,14 @@ TEST_F(NetMonDaemonTest, SystemHealthEndpointReturnsValidJSON) {
     EXPECT_TRUE(j.contains("uptime_seconds"));
     EXPECT_TRUE(j.contains("packets_received"));
     EXPECT_TRUE(j.contains("packets_dropped"));
+    EXPECT_TRUE(j.contains("capture_stats_available"));
     EXPECT_TRUE(j.contains("drop_rate"));
+    EXPECT_TRUE(j.contains("packets_delivered"));
+    EXPECT_TRUE(j.contains("packets_parsed"));
+    EXPECT_TRUE(j.contains("packets_parse_rejected"));
+    EXPECT_TRUE(j.contains("packets_parse_failed"));
+    EXPECT_TRUE(j.contains("packets_ingested"));
+    EXPECT_TRUE(j.contains("packets_ingest_failed"));
     EXPECT_TRUE(j.contains("active_flows"));
     EXPECT_TRUE(j.contains("capture_running"));
     EXPECT_TRUE(j.contains("interface"));
@@ -1306,6 +1313,15 @@ TEST_F(NetMonDaemonTest, SystemHealthEndpointReturnsValidJSON) {
     
     EXPECT_GE(j["uptime_seconds"].get<int64_t>(), 0);
     EXPECT_GE(j["drop_rate"].get<double>(), 0.0);
+    EXPECT_TRUE(j["capture_stats_available"].is_boolean());
+    EXPECT_GT(j["packets_delivered"].get<uint64_t>(), 0);
+    EXPECT_EQ(j["packets_delivered"].get<uint64_t>(),
+              j["packets_parsed"].get<uint64_t>() +
+              j["packets_parse_rejected"].get<uint64_t>() +
+              j["packets_parse_failed"].get<uint64_t>());
+    EXPECT_EQ(j["packets_parsed"].get<uint64_t>(),
+              j["packets_ingested"].get<uint64_t>() +
+              j["packets_ingest_failed"].get<uint64_t>());
 }
 
 TEST_F(NetMonDaemonTest, SystemHealthRequiresAuth) {

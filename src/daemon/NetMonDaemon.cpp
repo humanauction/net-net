@@ -238,12 +238,41 @@ void NetMonDaemon::run() {
     std::thread capture_thread([this]() {
         try {
             pcap_->startCapture([this](const PacketMeta& meta, const uint8_t* data, size_t len) {
+                packets_delivered_.fetch_add(1, std::memory_order_relaxed);
                 ParsedPacket pkt;
-                if (parsePacket(data, len, meta, pkt)) {
+                bool parsed = false;
+                try {
+                    parsed = parsePacket(data, len, meta, pkt);
+                } catch (const std::exception&) {
+                    packets_parse_failed_.fetch_add(1, std::memory_order_relaxed);
+                    log("error", "Packet parser raised an exception.");
+                    return;
+                } catch (...) {
+                    packets_parse_failed_.fetch_add(1, std::memory_order_relaxed);
+                    log("error", "Packet parser raised an unknown exception.");
+                    return;
+                }
+
+                if (!parsed) {
+                    packets_parse_rejected_.fetch_add(1, std::memory_order_relaxed);
+                    return;
+                }
+
+                packets_parsed_.fetch_add(1, std::memory_order_relaxed);
+                try {
                     const FlowUpdate flow_update = tracker_->ingest(pkt);
                     aggregator_->ingest(pkt, flow_update);
-                    log("debug", "Packet parsed and ingested");
+                } catch (const std::exception&) {
+                    packets_ingest_failed_.fetch_add(1, std::memory_order_relaxed);
+                    log("error", "Packet tracker or aggregator raised an exception.");
+                    return;
+                } catch (...) {
+                    packets_ingest_failed_.fetch_add(1, std::memory_order_relaxed);
+                    log("error", "Packet tracker or aggregator raised an unknown exception.");
+                    return;
                 }
+                packets_ingested_.fetch_add(1, std::memory_order_relaxed);
+                log("debug", "Packet parsed and ingested");
             });
         } catch (const std::exception& ex) {
             log("error", "Capture failed: " + std::string(ex.what()));
@@ -835,7 +864,14 @@ void NetMonDaemon::setupApiRoutes() {
                 {"uptime_seconds", uptime},
                 {"packets_received", pcap_stats.packets_received},
                 {"packets_dropped", pcap_stats.packets_dropped},
-                {"drop_rate", pcap_stats.packets_received > 0 ? (double)pcap_stats.packets_dropped / pcap_stats.packets_received * 100 : 0.0},
+                {"capture_stats_available", pcap_stats.available},
+                {"drop_rate", pcap_stats.dropRatePercent()},
+                {"packets_delivered", packets_delivered_.load(std::memory_order_relaxed)},
+                {"packets_parsed", packets_parsed_.load(std::memory_order_relaxed)},
+                {"packets_parse_rejected", packets_parse_rejected_.load(std::memory_order_relaxed)},
+                {"packets_parse_failed", packets_parse_failed_.load(std::memory_order_relaxed)},
+                {"packets_ingested", packets_ingested_.load(std::memory_order_relaxed)},
+                {"packets_ingest_failed", packets_ingest_failed_.load(std::memory_order_relaxed)},
                 {"active_flows", stats.flows.size()},
                 {"capture_running", running_.load()},
                 {"interface", pcap_->source()},

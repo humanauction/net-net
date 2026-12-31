@@ -256,10 +256,11 @@ bool PcapAdapter::isValidBpfFilter(const std::string& filter) {
 PcapAdapter::Stats PcapAdapter::getStats() const {
     Stats stats;
     if (impl_->handle) {
-        struct pcap_stat ps;
+        struct pcap_stat ps{};
         if (pcap_stats(impl_->handle, &ps) == 0) {
             stats.packets_received = ps.ps_recv;
             stats.packets_dropped = ps.ps_drop;
+            stats.available = true;
         }
     }
     return stats;

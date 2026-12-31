@@ -165,6 +165,38 @@ start=1732185000&end=1732188600&limit=100
 }
 ```
 
+### `GET /api/system-health`
+
+Return capture and packet-pipeline counters. The endpoint requires the same API-token or session-token authentication as `GET /metrics`.
+
+**Response (200 OK):**
+
+```json
+{
+  "uptime_seconds": 120,
+  "packets_received": 1000,
+  "packets_dropped": 2,
+  "capture_stats_available": true,
+  "drop_rate": 0.2,
+  "packets_delivered": 1000,
+  "packets_parsed": 998,
+  "packets_parse_rejected": 2,
+  "packets_parse_failed": 0,
+  "packets_ingested": 998,
+  "packets_ingest_failed": 0,
+  "active_flows": 12,
+  "capture_running": true,
+  "interface": "en0",
+  "buffer_usage_percent": 0.0
+}
+```
+
+- `packets_received` and `packets_dropped` come from libpcap's capture statistics; platform support and meanings vary. `capture_stats_available` is false when libpcap cannot provide them. In that case the numeric fields and `drop_rate` are zero placeholders, not evidence that no capture loss occurred.
+- `drop_rate` is `packets_dropped / packets_received * 100` when statistics are available and the received count is nonzero; otherwise it is zero.
+- `packets_delivered` counts packets passed to the daemon callback. `packets_parsed` counts parser-accepted packets; `packets_parse_rejected` includes malformed, truncated, unsupported, or intentionally skipped packet formats, while parser exceptions are counted separately. `packets_ingested` counts packets successfully applied to both the tracker and aggregator; tracker or aggregator exceptions are counted separately. Processing exceptions are logged without packet content.
+- Pipeline counters are cumulative in-memory counts since daemon startup. They are not written to SQLite and reset on process restart. They contain counts only, not addresses or packet content.
+- The endpoint is authenticated and follows the configured API bind address. The default loopback bind limits network exposure. The API does not provide TLS itself; use a protected local deployment or a TLS-terminating front end before exposing it beyond loopback.
+
 ---
 
 ### `POST /control/start`

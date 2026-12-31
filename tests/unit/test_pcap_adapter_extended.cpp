@@ -322,6 +322,22 @@ TEST(PcapAdapterExtendedTest, GetStatsWithoutHandle) {
     auto stats = adapter.getStats();
     EXPECT_EQ(stats.packets_received, 0);
     EXPECT_EQ(stats.packets_dropped, 0);
+    EXPECT_FALSE(stats.available);
+}
+
+TEST(PcapAdapterExtendedTest, DropRateRequiresAvailableCaptureStats) {
+    PcapAdapter::Stats stats;
+    stats.packets_received = 100;
+    stats.packets_dropped = 4;
+
+    EXPECT_FALSE(stats.available);
+    EXPECT_DOUBLE_EQ(stats.dropRatePercent(), 0.0);
+
+    stats.available = true;
+    EXPECT_DOUBLE_EQ(stats.dropRatePercent(), 4.0);
+
+    stats.packets_received = 0;
+    EXPECT_DOUBLE_EQ(stats.dropRatePercent(), 0.0);
 }
 
 // TEST negative timeout validation

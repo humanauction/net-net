@@ -75,6 +75,12 @@ private:
     std::chrono::seconds stats_window_size_{0};
     std::chrono::seconds flow_idle_timeout_{300};
     std::chrono::seconds flow_cleanup_interval_{60};
+    std::atomic<uint64_t> packets_delivered_{0};
+    std::atomic<uint64_t> packets_parsed_{0};
+    std::atomic<uint64_t> packets_parse_rejected_{0};
+    std::atomic<uint64_t> packets_parse_failed_{0};
+    std::atomic<uint64_t> packets_ingested_{0};
+    std::atomic<uint64_t> packets_ingest_failed_{0};
     httplib::Server svr_;
     std::string log_file_;
     std::string log_level_;

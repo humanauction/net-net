@@ -54,6 +54,15 @@ public:
     struct Stats {
         uint64_t packets_received = 0;
         uint64_t packets_dropped = 0;
+        bool available = false;
+
+        double dropRatePercent() const noexcept {
+            if (!available || packets_received == 0) {
+                return 0.0;
+            }
+            return static_cast<double>(packets_dropped) /
+                   static_cast<double>(packets_received) * 100.0;
+        }
     };
 
     Stats getStats() const;
