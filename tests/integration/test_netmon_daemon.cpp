@@ -1330,6 +1330,60 @@ TEST_F(NetMonDaemonTest, SystemHealthRequiresAuth) {
     EXPECT_EQ(res->status, 401);
 }
 
+TEST_F(NetMonDaemonTest, OpenMetricsEndpointReturnsValidResponse) {
+    auto res = makeAuthenticatedGet("/metrics/openmetrics");
+    ASSERT_TRUE(res != nullptr);
+    ASSERT_EQ(res->status, 200);
+    EXPECT_EQ(res->get_header_value("Content-Type"),
+              "application/openmetrics-text; version=1.0.0; charset=utf-8");
+    ASSERT_GE(res->body.size(), 6);
+    EXPECT_EQ(res->body.substr(res->body.size() - 6), "# EOF\n");
+    const std::vector<std::string> counter_families = {
+        "netnet_capture_packets_received_total",
+        "netnet_capture_packets_dropped_total",
+        "netnet_packets_delivered_total",
+        "netnet_packets_parsed_total",
+        "netnet_packets_parse_rejected_total",
+        "netnet_packets_parse_failed_total",
+        "netnet_packets_ingested_total",
+        "netnet_packets_ingest_failed_total"
+    };
+    for (const auto& metric : counter_families) {
+        EXPECT_NE(res->body.find("# TYPE " + metric + " counter\n"), std::string::npos);
+    }
+    const std::vector<std::string> gauge_families = {
+        "netnet_capture_stats_available",
+        "netnet_capture_drop_rate_percent",
+        "netnet_uptime_seconds",
+        "netnet_active_flows",
+        "netnet_capture_running"
+    };
+    for (const auto& metric : gauge_families) {
+        EXPECT_NE(res->body.find("# TYPE " + metric + " gauge\n"), std::string::npos);
+    }
+
+    auto health_res = makeAuthenticatedGet("/api/system-health");
+    ASSERT_TRUE(health_res != nullptr);
+    ASSERT_EQ(health_res->status, 200);
+    const auto health = json::parse(health_res->body);
+    EXPECT_NE(res->body.find("netnet_packets_delivered_total " +
+                             std::to_string(health["packets_delivered"].get<uint64_t>())),
+              std::string::npos);
+    EXPECT_NE(res->body.find("netnet_packets_parse_rejected_total " +
+                             std::to_string(health["packets_parse_rejected"].get<uint64_t>())),
+              std::string::npos);
+    EXPECT_NE(res->body.find(std::string("netnet_capture_stats_available ") +
+                             (health["capture_stats_available"].get<bool>() ? "1" : "0")),
+              std::string::npos);
+}
+
+TEST_F(NetMonDaemonTest, OpenMetricsEndpointRequiresAuth) {
+    httplib::Client client(test_host, test_port);
+    auto res = client.Get("/metrics/openmetrics");
+    ASSERT_TRUE(res != nullptr);
+    EXPECT_EQ(res->status, 401);
+}
+
 TEST_F(NetMonDaemonTest, PacketSizesEndpointReturnsValidJSON) {
     auto res = makeAuthenticatedGet("/api/packet-sizes");
     ASSERT_TRUE(res != nullptr);

@@ -165,6 +165,26 @@ start=1732185000&end=1732188600&limit=100
 }
 ```
 
+### `GET /metrics/openmetrics`
+
+Expose capture quality, packet pipeline, and daemon health counters in OpenMetrics 1.0 text format. This endpoint uses the same API-token or session-token authentication as `GET /metrics`; it does not change the existing JSON response from `GET /metrics`.
+
+**Response content type:** `application/openmetrics-text; version=1.0.0; charset=utf-8`
+
+The response contains fixed-name counter and gauge families and ends with `# EOF`. It exports `netnet_capture_packets_received_total`, `netnet_capture_packets_dropped_total`, `netnet_capture_stats_available`, `netnet_capture_drop_rate_percent`, the `netnet_packets_*_total` pipeline counters described for [`GET /api/system-health`](#get-apisystem-health), and the `netnet_uptime_seconds`, `netnet_active_flows`, and `netnet_capture_running` gauges. No interface or packet-derived labels are emitted. Counter values remain in memory since daemon startup and reset on process restart. Unavailable capture statistics are represented by zero-valued capture counters and drop rate together with `netnet_capture_stats_available 0`.
+
+The endpoint is authenticated and follows the configured API bind address. It has no built-in TLS; keep it loopback-bound or protect non-loopback access with a TLS-terminating front end.
+
+**Response (401 Unauthorized):**
+
+```json
+{
+  "error": "unauthorized"
+}
+```
+
+---
+
 ### `GET /api/system-health`
 
 Return capture and packet-pipeline counters. The endpoint requires the same API-token or session-token authentication as `GET /metrics`.

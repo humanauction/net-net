@@ -40,7 +40,7 @@ StatsAggregator: computes rolling metrics per interface/protocol and keeps a bou
 
 Persistence: SQLite stores completed-window metadata and per-flow counters for historical queries, including windows with no flows.
 
-API / Daemon: exposes REST endpoints for metrics and control.
+API / Daemon: exposes authenticated JSON and OpenMetrics endpoints for health/flow metrics and control.
 
 UI: Qt dashboard subscribes to metrics via local socket/REST/WebSocket.
 

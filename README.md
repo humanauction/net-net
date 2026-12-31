@@ -504,7 +504,7 @@ localStorage.clear()
 
 Implemented foundations include live/offline libpcap input, canonical flow tracking, monotonic window scheduling, SQLite history, a session/API layer, and a web dashboard. Current parser support and known limitations are described in [docs/design.md](docs/design.md).
 
-The authenticated `/api/system-health` endpoint reports libpcap capture-stat availability, capture loss, and packet parser/ingest outcomes; these counters are in-memory only. Remaining priorities include OpenMetrics exposure, Linux release-gate validation, and authenticated TLS export to a central PostgreSQL service with a bounded local spool. See [docs/development-roadmap.md](docs/development-roadmap.md) for acceptance criteria and sequencing.
+The authenticated `/api/system-health` and `/metrics/openmetrics` endpoints report libpcap capture-stat availability, capture loss, and packet parser/ingest outcomes; these counters are in-memory only. Remaining priorities include Linux release-gate validation and authenticated TLS export to a central PostgreSQL service with a bounded local spool. See [docs/development-roadmap.md](docs/development-roadmap.md) for acceptance criteria and sequencing.
 
 ---
 

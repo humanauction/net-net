@@ -57,6 +57,6 @@
 
 ## Health telemetry
 
-- The authenticated `/api/system-health` endpoint exposes aggregate capture and packet-pipeline counts only; it does not expose packet payloads or addresses.
+- The authenticated `/api/system-health` and `/metrics/openmetrics` endpoints expose aggregate capture and packet-pipeline counts only; they do not expose packet payloads or addresses.
 - Pipeline counters exist in memory for the daemon lifetime and are not persisted; stopping or restarting the daemon deletes them.
 - The endpoint follows the configured API bind address and existing authentication. The API has no built-in TLS, so keep it loopback-bound or protect any non-loopback deployment with an authenticated TLS-terminating front end.

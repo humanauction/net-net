@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <iostream>
 #include <iomanip>
+#include <locale>
 #include <yaml-cpp/yaml.h>
 #include <thread>
 #include <string>
@@ -479,6 +480,75 @@ void NetMonDaemon::setupApiRoutes() {
         oss << "}";
 
         res.set_content(oss.str(), "application/json");
+    });
+
+    svr_.Get("/metrics/openmetrics", [this, add_cors](const httplib::Request& req, httplib::Response& res) {
+        add_cors(res);
+        if (!isAuthorized(req)) {
+            logAuthFailure(req);
+            res.status = 401;
+            res.set_content("{\"error\":\"unauthorized\"}", "application/json");
+            return;
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
+            now - start_time_).count();
+        const auto stats = aggregator_->currentStats();
+        const auto pcap_stats = pcap_->getStats();
+
+        std::ostringstream body;
+        body.imbue(std::locale::classic());
+        const auto write_counter = [&body](const char* name, const char* help, uint64_t value) {
+            body << "# HELP " << name << ' ' << help << '\n'
+                 << "# TYPE " << name << " counter\n"
+                 << name << ' ' << value << '\n';
+        };
+        const auto write_gauge = [&body](const char* name, const char* help, double value) {
+            body << "# HELP " << name << ' ' << help << '\n'
+                 << "# TYPE " << name << " gauge\n"
+                 << name << ' ' << value << '\n';
+        };
+
+        write_counter("netnet_capture_packets_received_total",
+                      "Packets reported received by libpcap.",
+                      pcap_stats.packets_received);
+        write_counter("netnet_capture_packets_dropped_total",
+                      "Packets reported dropped by libpcap.",
+                      pcap_stats.packets_dropped);
+        write_gauge("netnet_capture_stats_available",
+                    "Whether libpcap capture statistics are available.",
+                    pcap_stats.available ? 1 : 0);
+        write_gauge("netnet_capture_drop_rate_percent",
+                    "Libpcap reported packet drop rate in percent.",
+                    pcap_stats.dropRatePercent());
+        write_counter("netnet_packets_delivered_total",
+                      "Packets delivered to the daemon callback.",
+                      packets_delivered_.load(std::memory_order_relaxed));
+        write_counter("netnet_packets_parsed_total",
+                      "Packets accepted by the packet parser.",
+                      packets_parsed_.load(std::memory_order_relaxed));
+        write_counter("netnet_packets_parse_rejected_total",
+                      "Packets rejected by the packet parser.",
+                      packets_parse_rejected_.load(std::memory_order_relaxed));
+        write_counter("netnet_packets_parse_failed_total",
+                      "Packet parser calls that raised an exception.",
+                      packets_parse_failed_.load(std::memory_order_relaxed));
+        write_counter("netnet_packets_ingested_total",
+                      "Packets successfully ingested by the tracker and aggregator.",
+                      packets_ingested_.load(std::memory_order_relaxed));
+        write_counter("netnet_packets_ingest_failed_total",
+                      "Packet tracker or aggregator calls that raised an exception.",
+                      packets_ingest_failed_.load(std::memory_order_relaxed));
+        write_gauge("netnet_uptime_seconds", "Daemon uptime in seconds.",
+                    static_cast<double>(uptime));
+        write_gauge("netnet_active_flows", "Number of flows in the current aggregation window.",
+                    static_cast<double>(stats.flows.size()));
+        write_gauge("netnet_capture_running", "Whether the daemon is running.", running_.load() ? 1 : 0);
+        body << "# EOF\n";
+
+        res.set_content(body.str(),
+                        "application/openmetrics-text; version=1.0.0; charset=utf-8");
     });
 
     // Favicon handler to prevent 404s in browser

@@ -20,7 +20,7 @@ Build a production-like, Linux-first sensor that can be developed on macOS. The 
 | Deterministic daemon-test isolation                           | Removes false confidence from API-port collisions                                 | Parallel CTest runs repeatedly without bind failures                                                                                  |
 | Capture pipeline ownership                                    | Connect parser → canonical flow tracker → aggregator; safely snapshot reads       | Integration test proves live/offline flow expiry and window history                                                                   |
 | Window scheduler and persistence                              | Live windows must rotate, persist transactionally, and survive restart            | PCAP replay and timed test produce exact persisted windows                                                                            |
-| Capture-loss and pipeline-drop observability                   | A sensor that silently drops packets cannot support conclusions                   | Health API distinguishes unavailable libpcap statistics from zero, reports capture drops and parser/ingest outcomes; deterministic tests cover simulated loss. OpenMetrics and queue-overflow metrics remain follow-up work until those interfaces exist. |
+| Capture-loss and pipeline-drop observability                   | A sensor that silently drops packets cannot support conclusions                   | Authenticated health and OpenMetrics endpoints distinguish unavailable libpcap statistics from zero and report capture drops and parser/ingest outcomes; deterministic tests cover simulated loss. Queue-overflow metrics wait until a bounded queue exists. |
 | Parser hardening                                              | Correct data is a security requirement                                            | Tests cover Ethernet/VLAN, IPv4 options/fragments, IPv6 extensions/fragments, ICMPv6, truncated inputs, and supported PCAP link types |
 
 ## Phase 1 — security-relevant flow evidence
@@ -43,7 +43,7 @@ Build a production-like, Linux-first sensor that can be developed on macOS. The 
 | ------------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
 | Alert rules and suppression           | Thresholds/baselines for scans, beaconing-like periodicity, unusual ports, DNS failures, IOC hits | Versioned YAML rules; tests for trigger, expiry, suppression |
 | Event schema and local evidence store | Stable event IDs, UTC timestamps, sensor identity, flow/DNS/TLS linkage                           | Migration-tested SQLite schema and retention job             |
-| OpenMetrics/Prometheus endpoint       | Capture quality, process health, rule counts, queue depth, exporter health                        | Scrape test and alert-runbook examples                       |
+| OpenMetrics/Prometheus endpoint       | Capture quality, process health, rule counts, queue depth, exporter health                        | Initial capture and pipeline metrics have scrape tests; add rule, queue, and exporter families when those components exist. |
 | Structured audit logging              | Searchable security-relevant lifecycle and configuration changes                                  | JSON logs omit secrets/payload and carry correlation IDs     |
 | Query/export CLI/API                  | Time-bounded, paginated, authenticated retrieval for investigations                               | Contract tests; server-enforced limits                       |
 
@@ -78,4 +78,4 @@ Build a production-like, Linux-first sensor that can be developed on macOS. The 
 
 ## Recommended next implementation slice
 
-Phase 0 foundations are implemented: daemon tests use isolated API ports, live windows are scheduled and persisted, the daemon uses the canonical flow tracker, and the parser supports the documented link types with bounded header validation. The next slice is capture-quality observability: expose libpcap-stat availability and loss alongside parser and ingest outcomes through the authenticated health API, with deterministic offline tests. Follow with OpenMetrics exposure and Linux release-gate validation; only add queue-overflow metrics if a bounded queue is introduced.
+Phase 0 foundations and the initial authenticated capture/pipeline OpenMetrics families are implemented. The next slice is Linux release-gate validation, followed by additional OpenMetrics families as rules, queues, and exporters are introduced. Do not emit placeholder queue-depth or exporter-health metrics for components that do not exist.
