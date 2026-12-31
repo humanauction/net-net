@@ -53,7 +53,7 @@ UI: Qt dashboard subscribes to metrics via local socket/REST/WebSocket.
 
 - FlowKey: iface, protocol, src_ip, src_port, dst_ip, dst_port.
 
-- FlowStats: first_seen, last_seen, bytes/pkts c2s and s2c, state.
+- FlowStats: first_seen, last_seen, bytes/pkts c2s and s2c, observed TCP lifecycle state.
 
 ## Capture flow
 
@@ -80,6 +80,7 @@ UI: Qt dashboard subscribes to metrics via local socket/REST/WebSocket.
 - The caller schedules rotation using a monotonic timer and supplies its `steady_clock` time point. Window timestamps remain wall-clock values anchored at construction and advance by the configured duration, independent of wall-clock adjustments. Each timed rotation closes at most one elapsed window; repeated calls catch up missed intervals one window at a time. The no-argument rotation is available for deterministic replay and explicit flushes.
 - In live daemon mode, a stoppable `steady_clock` scheduler catches up and persists every elapsed window, including empty windows. Persistence errors are logged and stop the daemon rather than silently discarding the failed window.
 - The live daemon owns one ConnectionTracker on the ingest path. Its synchronized canonical flow state supplies direction and TCP state to the window aggregator; idle flows expire according to `tracking.idle_timeout` and are checked at `tracking.cleanup_interval`.
+- TCP lifecycle state follows observed SYN, SYN/ACK, ACK, FIN, and RST flags. A bare ACK at capture start is marked midstream, a first-seen SYN/ACK infers the initiator direction, and state is not persisted with window counters. Sequence-based retransmission detection and handshake-timeout classification are not implemented.
 - Offline PCAP replay does not start the live scheduler; it retains the existing forced final-window persistence after replay completes.
 
 ## Window persistence

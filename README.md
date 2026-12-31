@@ -353,7 +353,7 @@ Authorization: Bearer <api_token>
             "protocol": "TCP",
             "bytes": 15360,
             "packets": 45,
-            "state": "active"
+            "state": "established"
         }
     ]
 }

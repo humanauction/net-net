@@ -30,7 +30,7 @@ Build a production-like, Linux-first sensor that can be developed on macOS. The 
 | Deliverable                        | Detection value                                                                            | Acceptance evidence                                                    |
 | ---------------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
 | Canonical bidirectional flow model | Prevents direction-split flows and produces reliable byte/rate totals                      | Request/response PCAP maps to one flow with correct sides              |
-| TCP state and health signals       | SYN-only scans, failed handshakes, resets, retransmission indicators, long-lived flows     | Fixture tests and documented accuracy/limitations                      |
+| TCP state and health signals       | SYN-only scans, failed handshakes, resets, retransmission indicators, long-lived flows     | Observed handshake/FIN/RST state is exposed per flow; fixture tests document midstream and inferred-direction limits. Timeout, retransmission, and aggregate scan signals remain follow-up work. |
 | DNS transaction parser             | Query name/type, response code, answer TTL/IP, response time, NXDOMAIN bursts              | Privacy-filtered DNS event schema and correlation tests                |
 | TLS ClientHello metadata           | SNI, TLS version, ALPN, cipher characteristics; no payload retention                       | Fragment-safe fixture tests and explicit encrypted-traffic limitations |
 | IOC matching engine                | Match IP/CIDR, domain, SNI, port/protocol, and JA3-style fingerprint only after validation | Signed/versioned local rule set, explainable alert with rule ID        |
@@ -78,4 +78,4 @@ Build a production-like, Linux-first sensor that can be developed on macOS. The 
 
 ## Recommended next implementation slice
 
-Phase 0 foundations and the initial authenticated capture/pipeline OpenMetrics families are implemented. The next slice is Linux release-gate validation, followed by additional OpenMetrics families as rules, queues, and exporters are introduced. Do not emit placeholder queue-depth or exporter-health metrics for components that do not exist.
+Phase 0 foundations, initial authenticated capture/pipeline OpenMetrics families, and TCP lifecycle state visibility are implemented. The next slice is bounded handshake-timeout accounting with deterministic packet timestamps and aggregate health signals. Do not infer sequence-based retransmissions from flags alone.

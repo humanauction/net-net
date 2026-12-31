@@ -99,28 +99,33 @@ Authorization: Bearer <api_token>
 
 ```json
 {
-  "window_start": "2025-11-21T10:30:00Z",
-  "window_end": "2025-11-21T10:30:10Z",
+  "timestamp": 1732192200000,
+  "window_start": 1732192200,
   "total_bytes": 1234567,
   "total_packets": 8901,
-  "protocols": {
-    "tcp": 5000,
-    "udp": 3000,
-    "icmp": 901
+  "bytes_per_second": 123456,
+  "protocol_breakdown": {
+    "TCP": 5000,
+    "UDP": 3000,
+    "OTHER": 901
   },
-  "top_flows": [
+  "active_flows": [
     {
+      "iface": "en0",
       "src_ip": "192.168.1.100",
       "dst_ip": "8.8.8.8",
       "src_port": 54321,
       "dst_port": 443,
-      "protocol": "tcp",
+      "protocol": "TCP",
       "bytes": 45000,
-      "packets": 120
+      "packets": 120,
+      "state": "established"
     }
   ]
 }
 ```
+
+For TCP flows, `state` reflects observed flags: `syn_sent`, `syn_ack_received`, `established`, `midstream`, `closing`, `closed`, or `reset`. A bare ACK seen first is `midstream`; a SYN+ACK seen first infers the initiator from its direction. `closed` requires FINs observed from both directions, while an RST sets `reset`. Non-TCP flows are reported as `established`. Entries remain in `active_flows` until idle cleanup, so `state` describes the observed protocol lifecycle rather than whether the tracker currently retains the entry. This is packet-observation state, not a complete TCP implementation: handshake timeouts, sequence-based retransmission detection, and tuple-reuse disambiguation are not provided. The state is in-memory and is not included in persisted aggregation windows.
 
 **Response (401 Unauthorized):**
 

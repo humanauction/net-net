@@ -1173,7 +1173,10 @@ TEST_F(NetMonDaemonTest, MetricsEndpointReturnsActiveFlows) {
         EXPECT_TRUE(flow.contains("bytes"));
         EXPECT_TRUE(flow.contains("packets"));
         EXPECT_TRUE(flow.contains("state"));
-        EXPECT_EQ(flow["state"], "active");
+        const auto state = flow["state"].get<std::string>();
+        EXPECT_TRUE(state == "new" || state == "syn_sent" || state == "syn_ack_received" ||
+                    state == "established" || state == "midstream" || state == "closing" ||
+                    state == "closed" || state == "reset");
     }
 }
 
@@ -1634,7 +1637,10 @@ TEST_F(NetMonDaemonTest, ActiveFlowsContainAllFields) {
         std::string proto = flow["protocol"];
         EXPECT_TRUE(proto == "TCP" || proto == "UDP" || proto == "OTHER");
         
-        EXPECT_EQ(flow["state"], "active");
+        const auto state = flow["state"].get<std::string>();
+        EXPECT_TRUE(state == "new" || state == "syn_sent" || state == "syn_ack_received" ||
+                    state == "established" || state == "midstream" || state == "closing" ||
+                    state == "closed" || state == "reset");
     }
 }
 

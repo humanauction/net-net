@@ -24,7 +24,7 @@ namespace std {
     };
 }
 
-// FlowStats: first_seen, last_seen, bytes/pkts c2s and s2c, state
+// FlowStats: first/last seen, directional counters, TCP lifecycle state.
 struct FlowStats {
     std::chrono::system_clock::time_point first_seen;
     std::chrono::system_clock::time_point last_seen;
@@ -34,8 +34,23 @@ struct FlowStats {
     uint64_t bytes_s2c = 0;
     uint64_t pkts_s2c = 0;
     
-    enum State { NEW, ESTABLISHED, CLOSING, CLOSED } state = NEW;
+    enum State {
+        NEW,
+        ESTABLISHED,
+        CLOSING,
+        CLOSED,
+        SYN_SENT,
+        SYN_ACK_RECEIVED,
+        RESET,
+        MIDSTREAM
+    } state = NEW;
+    bool tcp_initiator_known = false;
+    bool tcp_initiator_is_c2s = false;
+    bool tcp_fin_c2s_seen = false;
+    bool tcp_fin_s2c_seen = false;
 };
+
+const char* flowStateName(FlowStats::State state) noexcept;
 
 struct FlowUpdate {
     FlowKey key;

@@ -72,7 +72,7 @@ TEST(ConnectionTrackerIntegration, ReversePacketsShareCanonicalFlowAndExpireDete
     const auto forward = make_tcp_packet(
         "eth0", "10.0.0.1", 12345, "10.0.0.2", 80, 0x02, 0);
     const auto reverse = make_tcp_packet(
-        "eth0", "10.0.0.2", 80, "10.0.0.1", 12345, 0x10, 1);
+        "eth0", "10.0.0.2", 80, "10.0.0.1", 12345, 0x12, 1);
 
     const FlowUpdate first = tracker.ingest(forward);
     const FlowUpdate second = tracker.ingest(reverse);
@@ -80,7 +80,7 @@ TEST(ConnectionTrackerIntegration, ReversePacketsShareCanonicalFlowAndExpireDete
     EXPECT_EQ(first.key, second.key);
     EXPECT_TRUE(first.source_is_c2s);
     EXPECT_FALSE(second.source_is_c2s);
-    EXPECT_EQ(second.stats.state, FlowStats::ESTABLISHED);
+    EXPECT_EQ(second.stats.state, FlowStats::SYN_ACK_RECEIVED);
 
     const auto active_flows = tracker.getActiveConnections();
     ASSERT_EQ(active_flows.size(), 1u);
@@ -94,6 +94,87 @@ TEST(ConnectionTrackerIntegration, ReversePacketsShareCanonicalFlowAndExpireDete
         reverse.meta.timestamp + std::chrono::seconds(301),
         std::chrono::seconds(300));
     EXPECT_TRUE(tracker.getActiveConnections().empty());
+}
+
+TEST(ConnectionTrackerIntegration, TcpThreeWayHandshakeTracksInitiatorDirection) {
+    ConnectionTracker tracker;
+    const auto syn = make_tcp_packet("eth0", "10.0.0.2", 80, "10.0.0.1", 12345, 0x02);
+    const auto syn_ack = make_tcp_packet("eth0", "10.0.0.1", 12345, "10.0.0.2", 80, 0x12, 1);
+    const auto ack = make_tcp_packet("eth0", "10.0.0.2", 80, "10.0.0.1", 12345, 0x10, 2);
+
+    const auto syn_update = tracker.ingest(syn);
+    EXPECT_EQ(syn_update.stats.state, FlowStats::SYN_SENT);
+    EXPECT_FALSE(syn_update.source_is_c2s);
+    EXPECT_TRUE(syn_update.stats.tcp_initiator_known);
+    EXPECT_FALSE(syn_update.stats.tcp_initiator_is_c2s);
+
+    const auto syn_ack_update = tracker.ingest(syn_ack);
+    EXPECT_EQ(syn_update.key, syn_ack_update.key);
+    EXPECT_TRUE(syn_ack_update.source_is_c2s);
+    EXPECT_EQ(syn_ack_update.stats.state, FlowStats::SYN_ACK_RECEIVED);
+
+    const auto ack_update = tracker.ingest(ack);
+    EXPECT_EQ(syn_update.key, ack_update.key);
+    EXPECT_EQ(ack_update.stats.state, FlowStats::ESTABLISHED);
+    EXPECT_EQ(std::string(flowStateName(ack_update.stats.state)), "established");
+}
+
+TEST(ConnectionTrackerIntegration, FirstSeenSynAckInfersInitiatorForMidCapture) {
+    ConnectionTracker tracker;
+    const auto syn_ack = make_tcp_packet(
+        "eth0", "10.0.0.1", 12345, "10.0.0.2", 80, 0x12);
+    const auto final_ack = make_tcp_packet(
+        "eth0", "10.0.0.2", 80, "10.0.0.1", 12345, 0x10, 1);
+
+    const auto syn_ack_update = tracker.ingest(syn_ack);
+    EXPECT_EQ(syn_ack_update.stats.state, FlowStats::SYN_ACK_RECEIVED);
+    EXPECT_TRUE(syn_ack_update.stats.tcp_initiator_known);
+    EXPECT_FALSE(syn_ack_update.stats.tcp_initiator_is_c2s);
+
+    const auto ack_update = tracker.ingest(final_ack);
+    EXPECT_EQ(syn_ack_update.key, ack_update.key);
+    EXPECT_EQ(ack_update.stats.state, FlowStats::ESTABLISHED);
+}
+
+TEST(ConnectionTrackerIntegration, TcpFinAckClosesBothDirectionsAndResetIsTerminal) {
+    ConnectionTracker tracker;
+    const auto syn = make_tcp_packet("eth0", "10.0.0.1", 12345, "10.0.0.2", 80, 0x02);
+    const auto syn_ack = make_tcp_packet("eth0", "10.0.0.2", 80, "10.0.0.1", 12345, 0x12, 1);
+    const auto ack = make_tcp_packet("eth0", "10.0.0.1", 12345, "10.0.0.2", 80, 0x10, 2);
+    tracker.ingest(syn);
+    tracker.ingest(syn_ack);
+    tracker.ingest(ack);
+
+    const auto fin_c2s = tracker.ingest(
+        make_tcp_packet("eth0", "10.0.0.1", 12345, "10.0.0.2", 80, 0x11, 3));
+    EXPECT_EQ(fin_c2s.stats.state, FlowStats::CLOSING);
+    EXPECT_TRUE(fin_c2s.stats.tcp_fin_c2s_seen);
+    EXPECT_FALSE(fin_c2s.stats.tcp_fin_s2c_seen);
+
+    const auto fin_s2c = tracker.ingest(
+        make_tcp_packet("eth0", "10.0.0.2", 80, "10.0.0.1", 12345, 0x11, 4));
+    EXPECT_EQ(fin_s2c.stats.state, FlowStats::CLOSED);
+    EXPECT_TRUE(fin_s2c.stats.tcp_fin_c2s_seen);
+    EXPECT_TRUE(fin_s2c.stats.tcp_fin_s2c_seen);
+
+    const auto reset = tracker.ingest(
+        make_tcp_packet("eth0", "10.0.0.2", 80, "10.0.0.1", 12345, 0x14, 5));
+    EXPECT_EQ(reset.stats.state, FlowStats::RESET);
+
+    const auto after_reset = tracker.ingest(
+        make_tcp_packet("eth0", "10.0.0.1", 12345, "10.0.0.2", 80, 0x10, 6));
+    EXPECT_EQ(after_reset.stats.state, FlowStats::RESET);
+}
+
+TEST(ConnectionTrackerIntegration, BareAckIsReportedAsMidstream) {
+    ConnectionTracker tracker;
+    const auto ack = make_tcp_packet("eth0", "10.0.0.1", 12345, "10.0.0.2", 80, 0x10);
+    tracker.ingest(ack);
+    const auto update = tracker.ingest(
+        make_tcp_packet("eth0", "10.0.0.1", 12345, "10.0.0.2", 80, 0x10, 1));
+
+    EXPECT_EQ(update.stats.state, FlowStats::MIDSTREAM);
+    EXPECT_FALSE(update.stats.tcp_initiator_known);
 }
 
 TEST(ConnectionTrackerIntegration, RejectsNegativeIdleTimeout) {

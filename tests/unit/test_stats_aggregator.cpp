@@ -266,7 +266,7 @@ TEST(StatsAggregatorTest, DirectionBranchCanHitS2C) {
     EXPECT_EQ(it->second.state, FlowStats::ESTABLISHED);
 }
 
-// TEST TCP state transitions: SYN -> ACK -> FIN
+// TEST TCP state transitions: SYN -> SYN/ACK -> ACK -> FIN/ACK
 TEST(StatsAggregatorTest, TcpStateTransitionsSynAckFin) {
     StatsAggregator agg(std::chrono::seconds(1), 3);
     ConnectionTracker tracker;
@@ -279,17 +279,26 @@ TEST(StatsAggregatorTest, TcpStateTransitionsSynAckFin) {
     key.dst_ip = "10.0.0.2";
     key.dst_port = 2222;
 
-    // SYN sets NEW
+    // Initiator SYN begins a handshake
     ingest_packet(agg, tracker, make_packet("eth0", "10.0.0.1", 1111, "10.0.0.2", 2222, /*tcp*/6, /*SYN*/0x02, 60, 1));
     {
         const auto current = agg.currentStats();
         auto it = current.flows.find(key);
         ASSERT_NE(it, current.flows.end());
-        EXPECT_EQ(it->second.state, FlowStats::NEW);
+        EXPECT_EQ(it->second.state, FlowStats::SYN_SENT);
     }
 
-    // ACK should move NEW -> ESTABLISHED
-    ingest_packet(agg, tracker, make_packet("eth0", "10.0.0.1", 1111, "10.0.0.2", 2222, /*tcp*/6, /*ACK*/0x10, 60, 2));
+    // Reverse SYN/ACK acknowledges the initiator's SYN
+    ingest_packet(agg, tracker, make_packet("eth0", "10.0.0.2", 2222, "10.0.0.1", 1111, /*tcp*/6, /*SYN/ACK*/0x12, 60, 2));
+    {
+        const auto current = agg.currentStats();
+        auto it = current.flows.find(key);
+        ASSERT_NE(it, current.flows.end());
+        EXPECT_EQ(it->second.state, FlowStats::SYN_ACK_RECEIVED);
+    }
+
+    // Final ACK from the initiator completes the observed handshake
+    ingest_packet(agg, tracker, make_packet("eth0", "10.0.0.1", 1111, "10.0.0.2", 2222, /*tcp*/6, /*ACK*/0x10, 60, 3));
     {
         const auto current = agg.currentStats();
         auto it = current.flows.find(key);
@@ -297,8 +306,8 @@ TEST(StatsAggregatorTest, TcpStateTransitionsSynAckFin) {
         EXPECT_EQ(it->second.state, FlowStats::ESTABLISHED);
     }
 
-    // FIN sets CLOSING
-    ingest_packet(agg, tracker, make_packet("eth0", "10.0.0.1", 1111, "10.0.0.2", 2222, /*tcp*/6, /*FIN*/0x01, 60, 3));
+    // FIN remains visible even when ACK is also set
+    ingest_packet(agg, tracker, make_packet("eth0", "10.0.0.1", 1111, "10.0.0.2", 2222, /*tcp*/6, /*FIN/ACK*/0x11, 60, 4));
     {
         const auto current = agg.currentStats();
         auto it = current.flows.find(key);

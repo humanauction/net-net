@@ -473,7 +473,7 @@ void NetMonDaemon::setupApiRoutes() {
             oss << "\"protocol\":\"" << (key.protocol == 6 ? "TCP" : key.protocol == 17 ? "UDP" : "OTHER") << "\",";
             oss << "\"bytes\":" << (val.bytes_c2s + val.bytes_s2c) << ",";
             oss << "\"packets\":" << (val.pkts_c2s + val.pkts_s2c) << ",";
-            oss << "\"state\":\"active\"";
+            oss << "\"state\":\"" << flowStateName(val.state) << "\"";
             oss << "}";
         }
         oss << "]";

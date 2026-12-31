@@ -58,6 +58,72 @@ bool endpointLess(
     return left_port < right_port;
 }
 
+constexpr uint8_t TCP_FIN = 0x01;
+constexpr uint8_t TCP_SYN = 0x02;
+constexpr uint8_t TCP_RST = 0x04;
+constexpr uint8_t TCP_ACK = 0x10;
+
+void startTcpHandshake(FlowStats& stats, bool source_is_c2s, bool syn_ack) {
+    stats.tcp_fin_c2s_seen = false;
+    stats.tcp_fin_s2c_seen = false;
+    stats.tcp_initiator_known = true;
+    stats.tcp_initiator_is_c2s = syn_ack ? !source_is_c2s : source_is_c2s;
+    stats.state = syn_ack ? FlowStats::SYN_ACK_RECEIVED : FlowStats::SYN_SENT;
+}
+
+void updateTcpState(FlowStats& stats, bool first_packet, bool source_is_c2s, uint8_t flags) {
+    if ((flags & TCP_RST) != 0) {
+        stats.state = FlowStats::RESET;
+        return;
+    }
+
+    if (stats.state == FlowStats::CLOSED || stats.state == FlowStats::RESET) {
+        if ((flags & TCP_SYN) != 0 && (flags & TCP_ACK) == 0) {
+            startTcpHandshake(stats, source_is_c2s, false);
+        }
+        return;
+    }
+
+    if ((flags & TCP_FIN) != 0) {
+        if (source_is_c2s) {
+            stats.tcp_fin_c2s_seen = true;
+        } else {
+            stats.tcp_fin_s2c_seen = true;
+        }
+        stats.state = stats.tcp_fin_c2s_seen && stats.tcp_fin_s2c_seen
+            ? FlowStats::CLOSED
+            : FlowStats::CLOSING;
+        return;
+    }
+
+    if ((flags & TCP_SYN) != 0) {
+        if (first_packet) {
+            startTcpHandshake(stats, source_is_c2s, (flags & TCP_ACK) != 0);
+        } else if ((flags & TCP_ACK) != 0 &&
+                   stats.state == FlowStats::SYN_SENT &&
+                   stats.tcp_initiator_known &&
+                   source_is_c2s != stats.tcp_initiator_is_c2s) {
+            stats.state = FlowStats::SYN_ACK_RECEIVED;
+        }
+        return;
+    }
+
+    if ((flags & TCP_ACK) != 0) {
+        if (stats.state == FlowStats::SYN_ACK_RECEIVED &&
+            stats.tcp_initiator_known &&
+            source_is_c2s == stats.tcp_initiator_is_c2s) {
+            stats.state = FlowStats::ESTABLISHED;
+        } else if (first_packet) {
+            stats.state = FlowStats::MIDSTREAM;
+        }
+        return;
+    }
+
+    if (first_packet) {
+        stats.state = FlowStats::MIDSTREAM;
+    }
+}
+
 } // namespace
 
 bool FlowKey::operator==(const FlowKey& other) const {
@@ -77,6 +143,20 @@ size_t std::hash<FlowKey>::operator()(const FlowKey& k) const {
     size_t h5 = std::hash<std::string>()(k.dst_ip);
     size_t h6 = std::hash<uint16_t>()(k.dst_port);
     return h1 ^ (h2 << 1) ^ (h3 << 2) ^ (h4 << 3) ^ (h5 << 4) ^ (h6 << 5);
+}
+
+const char* flowStateName(FlowStats::State state) noexcept {
+    switch (state) {
+        case FlowStats::NEW: return "new";
+        case FlowStats::ESTABLISHED: return "established";
+        case FlowStats::CLOSING: return "closing";
+        case FlowStats::CLOSED: return "closed";
+        case FlowStats::SYN_SENT: return "syn_sent";
+        case FlowStats::SYN_ACK_RECEIVED: return "syn_ack_received";
+        case FlowStats::RESET: return "reset";
+        case FlowStats::MIDSTREAM: return "midstream";
+    }
+    return "unknown";
 }
 
 struct ConnectionTracker::Impl {
@@ -113,13 +193,10 @@ FlowUpdate ConnectionTracker::ingest(const ParsedPacket& packet) {
     std::unique_lock<std::shared_mutex> lock(impl_->mutex);
     auto& stats = impl_->flows[key];
     const auto now = packet.meta.timestamp;
+    const bool first_packet = stats.pkts_c2s == 0 && stats.pkts_s2c == 0;
 
-    if (stats.pkts_c2s == 0 && stats.pkts_s2c == 0) {
+    if (first_packet) {
         stats.first_seen = now;
-        stats.state = FlowStats::NEW;
-    }
-
-    if (stats.pkts_c2s == 0 && stats.pkts_s2c == 0) {
         stats.last_seen = now;
     } else {
         stats.last_seen = std::max(stats.last_seen, now);
@@ -135,15 +212,7 @@ FlowUpdate ConnectionTracker::ingest(const ParsedPacket& packet) {
 
     // Update state based on TCP flags if available
     if (packet.transport.protocol == 6) { // TCP
-        if (packet.transport.tcp_flags & 0x02) { // SYN
-            stats.state = FlowStats::NEW;
-        } else if (packet.transport.tcp_flags & 0x10) { // ACK 
-            if (stats.state == FlowStats::NEW) {
-                stats.state = FlowStats::ESTABLISHED;
-            }
-        } else if (packet.transport.tcp_flags & 0x01) { // FIN
-            stats.state = FlowStats::CLOSING;
-        }
+        updateTcpState(stats, first_packet, source_is_c2s, packet.transport.tcp_flags);
     } else {
         // UDP/ICMP: assume established after first packet
         if (stats.state == FlowStats::NEW) {
