@@ -12,6 +12,7 @@
 #include <csignal>
 #include <ctime>
 #include <cctype>
+#include <charconv>
 #include "net/PcapAdapter.h"
 #include "core/Parser.h"
 #include <unistd.h>
@@ -261,15 +262,16 @@ void NetMonDaemon::run() {
 
                 packets_parsed_.fetch_add(1, std::memory_order_relaxed);
                 try {
+                    dns_tracker_.ingest(pkt);
                     const FlowUpdate flow_update = tracker_->ingest(pkt);
                     aggregator_->ingest(pkt, flow_update);
                 } catch (const std::exception&) {
                     packets_ingest_failed_.fetch_add(1, std::memory_order_relaxed);
-                    log("error", "Packet tracker or aggregator raised an exception.");
+                    log("error", "DNS tracker, connection tracker, or aggregator raised an exception.");
                     return;
                 } catch (...) {
                     packets_ingest_failed_.fetch_add(1, std::memory_order_relaxed);
-                    log("error", "Packet tracker or aggregator raised an unknown exception.");
+                    log("error", "DNS tracker, connection tracker, or aggregator raised an unknown exception.");
                     return;
                 }
                 packets_ingested_.fetch_add(1, std::memory_order_relaxed);
@@ -482,6 +484,90 @@ void NetMonDaemon::setupApiRoutes() {
         res.set_content(oss.str(), "application/json");
     });
 
+    svr_.Get("/api/dns-transactions", [this, add_cors](const httplib::Request& req, httplib::Response& res) {
+        add_cors(res);
+        if (!isAuthorized(req)) {
+            logAuthFailure(req);
+            res.status = 401;
+            res.set_content("{\"error\":\"unauthorized\"}", "application/json");
+            return;
+        }
+
+        constexpr size_t default_limit = 50;
+        constexpr size_t maximum_limit = 100;
+        size_t limit = default_limit;
+        if (req.has_param("limit")) {
+            const std::string value = req.get_param_value("limit");
+            const auto result = std::from_chars(
+                value.data(), value.data() + value.size(), limit);
+            if (result.ec != std::errc{} || result.ptr != value.data() + value.size() ||
+                limit == 0 || limit > maximum_limit) {
+                res.status = 400;
+                res.set_content(
+                    nlohmann::json{{"error", "limit must be an integer from 1 to 100"}}.dump(),
+                    "application/json");
+                return;
+            }
+        }
+
+        const auto transactions = dns_tracker_.recentTransactions(limit);
+        const auto dns_stats = dns_tracker_.stats();
+        nlohmann::json events = nlohmann::json::array();
+        for (const auto& transaction : transactions) {
+            nlohmann::json answers = nlohmann::json::array();
+            for (const auto& answer : transaction.answers) {
+                const char* type_name = dnsQueryTypeName(answer.type);
+                answers.push_back({
+                    {"name", answer.name},
+                    {"type", answer.type},
+                    {"type_name", type_name == nullptr
+                        ? "TYPE" + std::to_string(answer.type)
+                        : type_name},
+                    {"ttl", answer.ttl},
+                    {"address", answer.address}
+                });
+            }
+
+            const char* query_type_name = dnsQueryTypeName(transaction.query_type);
+            events.push_back({
+                {"query_time", std::chrono::duration_cast<std::chrono::milliseconds>(
+                    transaction.query_time.time_since_epoch()).count()},
+                {"response_time", std::chrono::duration_cast<std::chrono::milliseconds>(
+                    transaction.response_time.time_since_epoch()).count()},
+                {"response_time_ms", transaction.response_latency.count()},
+                {"client_ip", transaction.client_ip},
+                {"client_port", transaction.client_port},
+                {"resolver_ip", transaction.resolver_ip},
+                {"resolver_port", transaction.resolver_port},
+                {"query_name", transaction.query_name},
+                {"query_type", transaction.query_type},
+                {"query_type_name", query_type_name == nullptr
+                    ? "TYPE" + std::to_string(transaction.query_type)
+                    : query_type_name},
+                {"query_class", transaction.query_class},
+                {"response_code", transaction.response_code},
+                {"response_code_name", dnsResponseCodeName(transaction.response_code)},
+                {"truncated", transaction.truncated},
+                {"answers_truncated", transaction.answers_truncated},
+                {"answers", std::move(answers)}
+            });
+        }
+
+        const nlohmann::json response = {
+            {"count", events.size()},
+            {"limit", limit},
+            {"events", std::move(events)},
+            {"stats", {
+                {"pending_queries", dns_stats.pending_queries},
+                {"queries_expired_total", dns_stats.queries_expired},
+                {"queries_dropped_total", dns_stats.queries_dropped},
+                {"events_evicted_total", dns_stats.events_evicted},
+                {"nxdomain_responses_total", dns_stats.nxdomain_responses}
+            }}
+        };
+        res.set_content(response.dump(), "application/json");
+    });
+
     svr_.Get("/metrics/openmetrics", [this, add_cors](const httplib::Request& req, httplib::Response& res) {
         add_cors(res);
         if (!isAuthorized(req)) {
@@ -543,6 +629,19 @@ void NetMonDaemon::setupApiRoutes() {
         write_counter("netnet_tcp_handshakes_timed_out_total",
                       "Incomplete TCP handshakes removed by idle flow cleanup.",
                       tracker_->getTimedOutTcpHandshakes());
+        const auto dns_stats = dns_tracker_.stats();
+        write_counter("netnet_dns_queries_expired_total",
+                      "DNS queries that expired without a matched response.",
+                      dns_stats.queries_expired);
+        write_counter("netnet_dns_queries_dropped_total",
+                      "DNS queries not tracked because the pending table was full.",
+                      dns_stats.queries_dropped);
+        write_counter("netnet_dns_events_evicted_total",
+                      "Oldest DNS transactions evicted from the bounded recent-event buffer.",
+                      dns_stats.events_evicted);
+        write_counter("netnet_dns_nxdomain_responses_total",
+                      "Matched DNS transactions with NXDOMAIN responses.",
+                      dns_stats.nxdomain_responses);
         write_gauge("netnet_uptime_seconds", "Daemon uptime in seconds.",
                     static_cast<double>(uptime));
         write_gauge("netnet_active_flows", "Number of flows in the current aggregation window.",
@@ -932,6 +1031,7 @@ void NetMonDaemon::setupApiRoutes() {
             auto stats = aggregator_->currentStats();
             // PcapAdapter stats
             auto pcap_stats = pcap_->getStats();
+            const auto dns_stats = dns_tracker_.stats();
             
             nlohmann::json response = {
                 {"uptime_seconds", uptime},
@@ -946,6 +1046,11 @@ void NetMonDaemon::setupApiRoutes() {
                 {"packets_ingested", packets_ingested_.load(std::memory_order_relaxed)},
                 {"packets_ingest_failed", packets_ingest_failed_.load(std::memory_order_relaxed)},
                 {"tcp_handshakes_timed_out", tracker_->getTimedOutTcpHandshakes()},
+                {"dns_pending_queries", dns_stats.pending_queries},
+                {"dns_queries_expired", dns_stats.queries_expired},
+                {"dns_queries_dropped", dns_stats.queries_dropped},
+                {"dns_events_evicted", dns_stats.events_evicted},
+                {"dns_nxdomain_responses", dns_stats.nxdomain_responses},
                 {"active_flows", stats.flows.size()},
                 {"capture_running", running_.load()},
                 {"interface", pcap_->source()},

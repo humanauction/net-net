@@ -36,6 +36,8 @@ Parser: bounds-checks link, IPv4/IPv6, extension, fragment, and transport header
 
 ConnectionTracker: maintains active flows and states.
 
+DnsTracker: decodes complete, unfragmented UDP/53 messages, correlates a single question with a matching response using the interface, endpoint tuple, transaction ID, name, type, and class. It emits query name/type, response code, A/AAAA answer addresses and TTLs, and response latency. Pending requests are capped at 4096 and expire after 10 packet-timestamp seconds; the next valid DNS packet advances expiry. New queries are dropped when the pending bound is full and counted. Recent completed transactions are capped at 256, with oldest-first eviction counted. DNS over TCP, IP fragment reassembly, multi-question messages, persistence, and remote export are not implemented.
+
 StatsAggregator: computes rolling metrics per interface/protocol and keeps a bounded in-memory window history.
 
 Persistence: SQLite stores completed-window metadata and per-flow counters for historical queries, including windows with no flows.
@@ -63,11 +65,13 @@ UI: Qt dashboard subscribes to metrics via local socket/REST/WebSocket.
 
 3. Parser runs on packet, produces ParsedPacket or error.
 
-4. ConnectionTracker ingests ParsedPacket and returns the canonical bidirectional flow key, direction, and updated state.
+4. DnsTracker inspects complete UDP/53 payloads, correlates responses, and retains bounded metadata-only transaction events.
 
-5. StatsAggregator consumes the packet and tracker update, keeping window-scoped counters without duplicating flow identity or state logic.
+5. ConnectionTracker ingests ParsedPacket and returns the canonical bidirectional flow key, direction, and updated state.
 
-6. Expose metrics via API or signals to UI.
+6. StatsAggregator consumes the packet and tracker update, keeping window-scoped counters without duplicating flow identity or state logic.
+
+7. Expose authenticated metrics and DNS transaction metadata via API.
 
 ## Concurrency model
 
@@ -81,6 +85,7 @@ UI: Qt dashboard subscribes to metrics via local socket/REST/WebSocket.
 - In live daemon mode, a stoppable `steady_clock` scheduler catches up and persists every elapsed window, including empty windows. Persistence errors are logged and stop the daemon rather than silently discarding the failed window.
 - The live daemon owns one ConnectionTracker on the ingest path. Its synchronized canonical flow state supplies direction and TCP state to the window aggregator; idle flows expire according to `tracking.idle_timeout` and are checked at `tracking.cleanup_interval`.
 - TCP lifecycle state follows observed SYN, SYN/ACK, ACK, FIN, and RST flags. A bare ACK at capture start is marked midstream, a first-seen SYN/ACK infers the initiator direction, and state is not persisted with window counters. Idle cleanup counts each removed TCP flow still in `SYN_SENT` or `SYN_ACK_RECEIVED` as an incomplete handshake timeout when `now - last_seen > tracking.idle_timeout`. The cumulative count is fixed-size, saturating, in-memory state exposed through authenticated health endpoints; it resets on process restart and is not persisted. This is an idle-expiry inference, not elapsed time from the original SYN: sequence-based retransmission detection and tuple-reuse disambiguation remain unsupported.
+- DNS names and answer IPs are sensitive monitoring metadata. The authenticated `/api/dns-transactions` endpoint returns at most 100 of the newest 256 in-memory transactions; the buffer is cleared at process restart and does not use SQLite or remote export. Pending queries are bounded and expire on packet timestamps. The endpoint follows the API bind address and has no built-in TLS; use the default loopback bind or a TLS-terminating front end for remote access. No explicit deletion API is provided; restart clears the buffer and oldest events are evicted as new transactions arrive.
 - Offline PCAP replay does not start the live scheduler; it retains the existing forced final-window persistence after replay completes.
 
 ## Window persistence

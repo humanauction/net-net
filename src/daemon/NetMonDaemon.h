@@ -13,6 +13,7 @@
 #include <condition_variable>
 #include <mutex>
 #include "../core/SessionManager.h"
+#include "../core/DnsTracker.h"
 #include "../core/StatsAggregator.h"
 #include "../core/StatsPersistence.h"
 #include "../net/PcapAdapter.h"
@@ -70,6 +71,7 @@ private:
     std::unique_ptr<PcapAdapter> pcap_;
     PcapAdapter::Options opts_;
     std::unique_ptr<ConnectionTracker> tracker_;
+    DnsTracker dns_tracker_;
     std::unique_ptr<StatsAggregator> aggregator_;
     std::unique_ptr<StatsPersistence> persistence_;
     std::chrono::seconds stats_window_size_{0};

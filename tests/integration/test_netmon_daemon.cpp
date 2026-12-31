@@ -70,6 +70,52 @@ void removeDatabaseArtifacts(const std::filesystem::path& database_path) {
     }
 }
 
+void appendDnsU16(std::vector<uint8_t>& data, uint16_t value) {
+    data.push_back(static_cast<uint8_t>(value >> 8));
+    data.push_back(static_cast<uint8_t>(value & 0xff));
+}
+
+std::vector<uint8_t> makeDnsMessage(uint16_t id, bool response) {
+    std::vector<uint8_t> data;
+    appendDnsU16(data, id);
+    appendDnsU16(data, response ? 0x8180 : 0x0100);
+    appendDnsU16(data, 1);
+    appendDnsU16(data, response ? 1 : 0);
+    appendDnsU16(data, 0);
+    appendDnsU16(data, 0);
+    data.insert(data.end(), {3, 'a', 'p', 'i', 4, 't', 'e', 's', 't', 7,
+                             'e', 'x', 'a', 'm', 'p', 'l', 'e', 0});
+    appendDnsU16(data, 1);
+    appendDnsU16(data, 1);
+    if (response) {
+        data.insert(data.end(), {0xc0, 0x0c});
+        appendDnsU16(data, 1);
+        appendDnsU16(data, 1);
+        data.insert(data.end(), {0, 0, 1, 44, 0, 4, 192, 0, 2, 80});
+    }
+    return data;
+}
+
+ParsedPacket makeDnsPacket(
+    const std::vector<uint8_t>& message,
+    bool response,
+    std::chrono::system_clock::time_point timestamp) {
+    ParsedPacket packet;
+    packet.meta.iface = "test-dns";
+    packet.meta.timestamp = timestamp;
+    packet.meta.cap_len = static_cast<uint32_t>(message.size());
+    packet.meta.orig_len = packet.meta.cap_len;
+    packet.network.protocol = 17;
+    packet.network.src_ip = response ? "192.0.2.53" : "192.0.2.10";
+    packet.network.dst_ip = response ? "192.0.2.10" : "192.0.2.53";
+    packet.transport.protocol = 17;
+    packet.transport.src_port = response ? 53 : 53000;
+    packet.transport.dst_port = response ? 53000 : 53;
+    packet.payload = message.data();
+    packet.payload_len = message.size();
+    return packet;
+}
+
 } // namespace
 
 class NetMonDaemonTest : public ::testing::Test {
@@ -126,6 +172,10 @@ protected:
 
     static void runWindowSchedulerForTest(NetMonDaemon& target) {
         target.runWindowScheduler();
+    }
+
+    static void ingestDnsPacketForTest(const ParsedPacket& packet) {
+        daemon->dns_tracker_.ingest(packet);
     }
 
     // START DAEMON ONCE FOR ALL TESTS
@@ -1310,6 +1360,11 @@ TEST_F(NetMonDaemonTest, SystemHealthEndpointReturnsValidJSON) {
     EXPECT_TRUE(j.contains("packets_ingested"));
     EXPECT_TRUE(j.contains("packets_ingest_failed"));
     EXPECT_TRUE(j.contains("tcp_handshakes_timed_out"));
+    EXPECT_TRUE(j.contains("dns_pending_queries"));
+    EXPECT_TRUE(j.contains("dns_queries_expired"));
+    EXPECT_TRUE(j.contains("dns_queries_dropped"));
+    EXPECT_TRUE(j.contains("dns_events_evicted"));
+    EXPECT_TRUE(j.contains("dns_nxdomain_responses"));
     EXPECT_TRUE(j.contains("active_flows"));
     EXPECT_TRUE(j.contains("capture_running"));
     EXPECT_TRUE(j.contains("interface"));
@@ -1327,12 +1382,58 @@ TEST_F(NetMonDaemonTest, SystemHealthEndpointReturnsValidJSON) {
               j["packets_ingested"].get<uint64_t>() +
               j["packets_ingest_failed"].get<uint64_t>());
     EXPECT_EQ(j["tcp_handshakes_timed_out"].get<uint64_t>(), 0u);
+    EXPECT_EQ(j["dns_pending_queries"].get<uint64_t>(), 0u);
 }
 
 TEST_F(NetMonDaemonTest, SystemHealthRequiresAuth) {
     httplib::Client client(test_host, test_port);
     auto res = client.Get("/api/system-health");
     EXPECT_EQ(res->status, 401);
+}
+
+TEST_F(NetMonDaemonTest, DnsTransactionsEndpointRequiresAuth) {
+    httplib::Client client(test_host, test_port);
+    const auto response = client.Get("/api/dns-transactions");
+    ASSERT_TRUE(response != nullptr);
+    EXPECT_EQ(response->status, 401);
+}
+
+TEST_F(NetMonDaemonTest, DnsTransactionsEndpointRejectsInvalidLimit) {
+    auto invalid = makeAuthenticatedGet("/api/dns-transactions?limit=nope");
+    ASSERT_TRUE(invalid != nullptr);
+    EXPECT_EQ(invalid->status, 400);
+    EXPECT_EQ(json::parse(invalid->body)["error"],
+              "limit must be an integer from 1 to 100");
+
+    auto excessive = makeAuthenticatedGet("/api/dns-transactions?limit=101");
+    ASSERT_TRUE(excessive != nullptr);
+    EXPECT_EQ(excessive->status, 400);
+}
+
+TEST_F(NetMonDaemonTest, DnsTransactionsEndpointReturnsMatchedMetadata) {
+    const auto query_time = std::chrono::system_clock::time_point{
+        std::chrono::seconds(1700000000)};
+    const auto query_message = makeDnsMessage(0x4567, false);
+    const auto response_message = makeDnsMessage(0x4567, true);
+    ingestDnsPacketForTest(makeDnsPacket(query_message, false, query_time));
+    ingestDnsPacketForTest(makeDnsPacket(
+        response_message, true, query_time + std::chrono::milliseconds(12)));
+
+    const auto result = makeAuthenticatedGet("/api/dns-transactions?limit=1");
+    ASSERT_TRUE(result != nullptr);
+    ASSERT_EQ(result->status, 200);
+    const auto body = json::parse(result->body);
+    ASSERT_EQ(body["count"], 1);
+    const auto& event = body["events"][0];
+    EXPECT_EQ(event["query_name"], "api.test.example");
+    EXPECT_EQ(event["query_type_name"], "A");
+    EXPECT_EQ(event["response_code_name"], "NOERROR");
+    EXPECT_EQ(event["response_time_ms"], 12);
+    ASSERT_EQ(event["answers"].size(), 1u);
+    EXPECT_EQ(event["answers"][0]["address"], "192.0.2.80");
+    EXPECT_EQ(event["answers"][0]["ttl"], 300);
+    EXPECT_TRUE(body["stats"].contains("queries_expired_total"));
+    EXPECT_TRUE(body["stats"].contains("events_evicted_total"));
 }
 
 TEST_F(NetMonDaemonTest, OpenMetricsEndpointReturnsValidResponse) {
@@ -1352,7 +1453,11 @@ TEST_F(NetMonDaemonTest, OpenMetricsEndpointReturnsValidResponse) {
         "netnet_packets_parse_failed_total",
         "netnet_packets_ingested_total",
         "netnet_packets_ingest_failed_total",
-        "netnet_tcp_handshakes_timed_out_total"
+        "netnet_tcp_handshakes_timed_out_total",
+        "netnet_dns_queries_expired_total",
+        "netnet_dns_queries_dropped_total",
+        "netnet_dns_events_evicted_total",
+        "netnet_dns_nxdomain_responses_total"
     };
     for (const auto& metric : counter_families) {
         EXPECT_NE(res->body.find("# TYPE " + metric + " counter\n"), std::string::npos);
@@ -1380,6 +1485,9 @@ TEST_F(NetMonDaemonTest, OpenMetricsEndpointReturnsValidResponse) {
               std::string::npos);
     EXPECT_NE(res->body.find(std::string("netnet_capture_stats_available ") +
                              (health["capture_stats_available"].get<bool>() ? "1" : "0")),
+              std::string::npos);
+    EXPECT_NE(res->body.find("netnet_dns_nxdomain_responses_total " +
+                             std::to_string(health["dns_nxdomain_responses"].get<uint64_t>())),
               std::string::npos);
     EXPECT_NE(res->body.find("netnet_tcp_handshakes_timed_out_total " +
                              std::to_string(health["tcp_handshakes_timed_out"].get<uint64_t>())),

@@ -13,6 +13,7 @@ A modular, Linux-first network monitoring daemon written in C++20, with macOS de
 
 - Live capture and deterministic offline PCAP replay through libpcap
 - Bidirectional flow tracking and TCP state metadata
+- Bounded DNS/UDP transaction parsing with query/response metadata
 - Monotonic, clock-driven statistics windows with local SQLite persistence
 - Authenticated REST API and web dashboard
 - Protocol and active-flow metrics
@@ -50,22 +51,22 @@ Open the dashboard at `http://127.0.0.1:8082` when using the loopback configurat
 
 The CMake presets above are the recommended build and test workflow. Available Makefile targets include:
 
-| Command              | Description                                  |
-| -------------------- | -------------------------------------------- |
-| `make`               | Build all binaries                           |
-| `make build`         | Build the project                            |
-| `make rebuild`       | Clean and rebuild                            |
-| `make demon`         | Generate CI config, build, then run with sudo |
-| `make demon-stop`    | Stop running daemon                          |
-| `make demon-offl`    | Legacy recipe; see offline-mode note below   |
-| `make test`          | Run ALL tests (C++ + Python)                 |
-| `make test-cpp`      | Run C++ tests only                           |
-| `make test-python`   | Run Python integration tests only            |
-| `make coverage`      | Generate coverage report                     |
-| `make coverage-html` | Generate HTML coverage report                |
-| `make clean`         | Clean all build artifacts                    |
-| `make venv`          | Set up Python virtual environment            |
-| `make config-ci`     | Generate a local CI config using `envsubst`  |
+| Command              | Description                                 |
+| -------------------- | ------------------------------------------- |
+| `make`               | Build all binaries                          |
+| `make build`         | Build the project                           |
+| `make rebuild`       | Clean and rebuild                           |
+| `make demon`         | Generate CI config, build, run with sudo    |
+| `make demon-stop`    | Stop running daemon                         |
+| `make demon-offl`    | Legacy recipe; see offline-mode note below  |
+| `make test`          | Run ALL tests (C++ + Python)                |
+| `make test-cpp`      | Run C++ tests only                          |
+| `make test-python`   | Run Python integration tests only           |
+| `make coverage`      | Generate coverage report                    |
+| `make coverage-html` | Generate HTML coverage report               |
+| `make clean`         | Clean all build artifacts                   |
+| `make venv`          | Set up Python virtual environment           |
+| `make config-ci`     | Generate a local CI config using `envsubst` |
 
 `make config-ci` and the checked-in sample configuration are for development/testing; review and replace their credentials and listen address before use. `make demon` runs the full daemon with `sudo`, so prefer configuring only the capture permissions needed by the platform.
 
@@ -101,35 +102,35 @@ _Secure session-based authentication_
 
 ## Architecture
 
-```text
-┌─────────────────────────────────────────────────────┐
-│                  Web Dashboard                      │
-│         (HTML/CSS/JavaScript + D3.js)               │
-└──────────────────────┬──────────────────────────────┘
+```flow
+┌─────────────────────────────────────────────────┐
+│                  Web Dashboard                  │
+│         (HTML/CSS/JavaScript + D3.js)           │
+└──────────────────────┬──────────────────────────┘
                        │ REST API (HTTP; keep on loopback or behind TLS)
-┌──────────────────────▼──────────────────────────────┐
-│                NetMonDaemon (C++)                   │
-│   ┌─────────────────────────────────────────────┐   │
-│   │  SessionManager (sessions + SQLite)         │   │
-│   └─────────────────────────────────────────────┘   │
-│   ┌─────────────────────────────────────────────┐   │
-│   │  REST API (cpp-httplib)                     │   │
-│   │  • /login, /logout, /metrics                │   │
-│   │  • /control/{start,stop,reload}             │   │
-│   └─────────────────────────────────────────────┘   │
-│   ┌─────────────────────────────────────────────┐   │
-│   │  StatsAggregator (Metrics)                  │   │
-│   └─────────────────────────────────────────────┘   │
-│   ┌─────────────────────────────────────────────┐   │
-│   │  ConnectionTracker (Flow State)             │   │
-│   └─────────────────────────────────────────────┘   │
-│   ┌─────────────────────────────────────────────┐   │
-│   │  Parser (link-aware IPv4/IPv6 metadata)      │   │
-│   └─────────────────────────────────────────────┘   │
-│   ┌─────────────────────────────────────────────┐   │
-│   │  PcapAdapter (libpcap wrapper)              │   │
-│   └─────────────────────────────────────────────┘   │
-└─────────────────────┬───────────────────────────────┘
+┌──────────────────────▼──────────────────────────┐
+│                NetMonDaemon (C++)               │
+│   ┌─────────────────────────────────────────┐   │
+│   │  SessionManager (sessions + SQLite)     │   │
+│   └─────────────────────────────────────────┘   │
+│   ┌─────────────────────────────────────────┐   │
+│   │  REST API (cpp-httplib)                 │   │
+│   │  • /login, /logout, /metrics            │   │
+│   │  • /control/{start,stop,reload}         │   │
+│   └─────────────────────────────────────────┘   │
+│   ┌─────────────────────────────────────────┐   │
+│   │  StatsAggregator (Metrics)              │   │
+│   └─────────────────────────────────────────┘   │
+│   ┌─────────────────────────────────────────┐   │
+│   │  ConnectionTracker (Flow State)         │   │
+│   └─────────────────────────────────────────┘   │
+│   ┌─────────────────────────────────────────┐   │
+│   │  Parser (link-aware IPv4/IPv6 metadata) │   │
+│   └─────────────────────────────────────────┘   │
+│   ┌─────────────────────────────────────────┐   │
+│   │  PcapAdapter (libpcap wrapper)          │   │
+│   └─────────────────────────────────────────┘   │
+└─────────────────────┬───────────────────────────┘
                       │
               ┌───────▼─────────┐
               │     Network     │
@@ -269,6 +270,8 @@ logging:
 ```
 
 JSON log records contain `timestamp`, `level`, `component`, and `message` fields. Passwords, API/session tokens, authorization headers, and packet payloads must not be logged. Packet parsing uses frame data transiently to extract headers; aggregation and persistence retain metadata and counters, not packet payloads.
+
+DNS transaction events include queried names, client/resolver IPs, response codes, answer IPs, TTLs, and response timing. They are sensitive network metadata: completed events remain only in a bounded in-memory buffer (256 newest transactions), are available through the authenticated API, are not written to SQLite or sent remotely, and are cleared on process restart or as older events are evicted. The API has no built-in TLS; retain the default loopback binding or use a TLS-terminating front end before remote access.
 
 ---
 

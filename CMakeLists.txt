@@ -111,6 +111,7 @@ endif()
 # Core library
 add_library(netnet-core STATIC
     src/core/ConnectionTracker.cpp
+    src/core/DnsTracker.cpp
     src/core/Parser.cpp
     src/net/PcapAdapter.cpp
     src/core/SessionManager.cpp
@@ -430,6 +431,22 @@ target_link_libraries(test_pcap_adapter_extended
         pthread
 )
 add_test(NAME test_pcap_adapter_extended COMMAND test_pcap_adapter_extended)
+
+# ============================================================
+# UNIT TEST: DNS TRANSACTION TRACKER
+# ============================================================
+add_executable(test_dns_tracker
+    tests/unit/test_dns_tracker.cpp
+)
+target_include_directories(test_dns_tracker PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(test_dns_tracker
+    PRIVATE
+        netnet-core
+        GTest::gtest_main
+)
+add_test(NAME test_dns_tracker COMMAND test_dns_tracker)
 
 # ============================================================
 # INTEGRATION TEST: NETMON ERROR PATHS

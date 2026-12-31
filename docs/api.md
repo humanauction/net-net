@@ -170,13 +170,81 @@ start=1732185000&end=1732188600&limit=100
 }
 ```
 
+### `GET /api/dns-transactions`
+
+Return the newest completed, correlated DNS/UDP transactions retained in memory. The endpoint requires the same API-token or session-token authentication as `GET /metrics`.
+
+**Query parameters:**
+
+```text
+limit=50
+```
+
+`limit` is optional (default `50`) and must be an integer from `1` to `100`. Events are returned newest-first from a bounded buffer of at most 256 transactions.
+
+**Response (200 OK):**
+
+```json
+{
+  "count": 1,
+  "limit": 50,
+  "events": [
+    {
+      "query_time": 1732192200000,
+      "response_time": 1732192200012,
+      "response_time_ms": 12,
+      "client_ip": "192.0.2.10",
+      "client_port": 53000,
+      "resolver_ip": "192.0.2.53",
+      "resolver_port": 53,
+      "query_name": "example.com",
+      "query_type": 1,
+      "query_type_name": "A",
+      "query_class": 1,
+      "response_code": 0,
+      "response_code_name": "NOERROR",
+      "truncated": false,
+      "answers_truncated": false,
+      "answers": [
+        {
+          "name": "example.com",
+          "type": 1,
+          "type_name": "A",
+          "ttl": 300,
+          "address": "192.0.2.80"
+        }
+      ]
+    }
+  ],
+  "stats": {
+    "pending_queries": 0,
+    "queries_expired_total": 0,
+    "queries_dropped_total": 0,
+    "events_evicted_total": 0,
+    "nxdomain_responses_total": 0
+  }
+}
+```
+
+The tracker handles complete, unfragmented UDP/53 messages with one question and correlates by interface, client/resolver tuple, transaction ID, name, type, and class. It reports A/AAAA answers and their TTLs; answer lists are capped at 32. Pending queries are capped at 4096 and expire after 10 seconds according to packet timestamps. Expiry is processed when a later valid DNS packet arrives. New queries are dropped when the pending bound is full; oldest completed events are evicted when the 256-event buffer is full. The endpoint exposes only aggregate overflow/expiry counters, not packet-derived metric labels.
+
+This feature does not reassemble IP fragments or DNS over TCP, persist events to SQLite, or export them remotely. NXDOMAIN responses are represented per transaction and counted cumulatively; a configurable burst threshold/alert is not implemented. DNS names and client/resolver addresses are sensitive network-monitoring metadata. Access is authenticated and follows the configured API bind address. There is no built-in TLS: keep the API loopback-bound or protect remote access with a TLS-terminating front end. The retained buffer is deleted on process restart; prior events are also removed as the oldest entries are evicted. No separate delete endpoint exists.
+
+**Response (400 Bad Request):**
+
+```json
+{
+  "error": "limit must be an integer from 1 to 100"
+}
+```
+
 ### `GET /metrics/openmetrics`
 
 Expose capture quality, packet pipeline, and daemon health counters in OpenMetrics 1.0 text format. This endpoint uses the same API-token or session-token authentication as `GET /metrics`; it does not change the existing JSON response from `GET /metrics`.
 
 **Response content type:** `application/openmetrics-text; version=1.0.0; charset=utf-8`
 
-The response contains fixed-name counter and gauge families and ends with `# EOF`. It exports `netnet_capture_packets_received_total`, `netnet_capture_packets_dropped_total`, `netnet_capture_stats_available`, `netnet_capture_drop_rate_percent`, the `netnet_packets_*_total` pipeline counters described for [`GET /api/system-health`](#get-apisystem-health), `netnet_tcp_handshakes_timed_out_total`, and the `netnet_uptime_seconds`, `netnet_active_flows`, and `netnet_capture_running` gauges. The handshake counter increments once for each TCP flow idle cleanup removes while its state is `syn_sent` or `syn_ack_received`. No interface or packet-derived labels are emitted. Counter values remain in memory since daemon startup and reset on process restart; they are not persisted.
+The response contains fixed-name counter and gauge families and ends with `# EOF`. It exports `netnet_capture_packets_received_total`, `netnet_capture_packets_dropped_total`, `netnet_capture_stats_available`, `netnet_capture_drop_rate_percent`, the `netnet_packets_*_total` pipeline counters described for [`GET /api/system-health`](#get-apisystem-health), `netnet_tcp_handshakes_timed_out_total`, `netnet_dns_queries_expired_total`, `netnet_dns_queries_dropped_total`, `netnet_dns_events_evicted_total`, `netnet_dns_nxdomain_responses_total`, and the `netnet_uptime_seconds`, `netnet_active_flows`, and `netnet_capture_running` gauges. The handshake counter increments once for each TCP flow idle cleanup removes while its state is `syn_sent` or `syn_ack_received`. DNS counters report expired/dropped pending queries, evicted completed events, and matched NXDOMAIN responses. No interface or packet-derived labels are emitted. Counter values remain in memory since daemon startup and reset on process restart; they are not persisted.
 
 The endpoint is authenticated and follows the configured API bind address. It has no built-in TLS; keep it loopback-bound or protect non-loopback access with a TLS-terminating front end.
 
@@ -210,6 +278,11 @@ Return capture and packet-pipeline counters. The endpoint requires the same API-
   "packets_ingested": 998,
   "packets_ingest_failed": 0,
   "tcp_handshakes_timed_out": 0,
+  "dns_pending_queries": 0,
+  "dns_queries_expired": 0,
+  "dns_queries_dropped": 0,
+  "dns_events_evicted": 0,
+  "dns_nxdomain_responses": 0,
   "active_flows": 12,
   "capture_running": true,
   "interface": "en0",
@@ -220,7 +293,7 @@ Return capture and packet-pipeline counters. The endpoint requires the same API-
 - `packets_received` and `packets_dropped` come from libpcap's capture statistics; platform support and meanings vary. `capture_stats_available` is false when libpcap cannot provide them. In that case the numeric fields and `drop_rate` are zero placeholders, not evidence that no capture loss occurred.
 - `drop_rate` is `packets_dropped / packets_received * 100` when statistics are available and the received count is nonzero; otherwise it is zero.
 - `packets_delivered` counts packets passed to the daemon callback. `packets_parsed` counts parser-accepted packets; `packets_parse_rejected` includes malformed, truncated, unsupported, or intentionally skipped packet formats, while parser exceptions are counted separately. `packets_ingested` counts packets successfully applied to both the tracker and aggregator; tracker or aggregator exceptions are counted separately. Processing exceptions are logged without packet content.
-- Pipeline counters and `tcp_handshakes_timed_out` are cumulative in-memory counts since daemon startup. The handshake timeout counter counts TCP flows removed by idle cleanup in `syn_sent` or `syn_ack_received`; it is not a sequence-aware handshake failure detector. These values are not written to SQLite and reset on process restart. They contain counts only, not addresses or packet content.
+- Pipeline counters, `tcp_handshakes_timed_out`, and the DNS counter fields are in-memory counts since daemon startup. The handshake timeout counter counts TCP flows removed by idle cleanup in `syn_sent` or `syn_ack_received`; it is not a sequence-aware handshake failure detector. DNS expiry/drop/eviction and NXDOMAIN counters are described for [`GET /api/dns-transactions`](#get-apidns-transactions). These values are not written to SQLite and reset on process restart. They contain counts only, not addresses or packet content.
 - The endpoint is authenticated and follows the configured API bind address. The default loopback bind limits network exposure. The API does not provide TLS itself; use a protected local deployment or a TLS-terminating front end before exposing it beyond loopback.
 
 ---
