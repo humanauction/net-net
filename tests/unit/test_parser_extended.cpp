@@ -319,6 +319,58 @@ TEST_F(ParserExtendedTest, ParseVlanTaggedIpv4) {
     EXPECT_EQ(out.transport.dst_port, 443);
 }
 
+TEST_F(ParserExtendedTest, ParsesStackedVlanTagsAndRejectsTruncatedTags) {
+    std::array<uint8_t, 62> pkt{};
+    createEthernetHeader(pkt.data(), 0x88a8);
+    pkt[16] = 0x81;
+    pkt[17] = 0x00;
+    pkt[20] = 0x08;
+    pkt[21] = 0x00;
+    createIPv4Header(pkt.data() + 22, 6, "10.0.0.1", "10.0.0.2");
+    pkt[42] = 0x00;
+    pkt[43] = 0x50;
+    pkt[44] = 0x01;
+    pkt[45] = 0xbb;
+    pkt[54] = 0x50;
+
+    PacketMeta meta;
+    ParsedPacket out;
+    ASSERT_TRUE(parsePacket(pkt.data(), pkt.size(), meta, out));
+    EXPECT_EQ(out.datalink.ethertype, 0x0800);
+    EXPECT_EQ(out.transport.src_port, 80);
+    EXPECT_EQ(out.transport.dst_port, 443);
+
+    createEthernetHeader(pkt.data(), 0x8100);
+    EXPECT_FALSE(parsePacket(pkt.data(), 16, meta, out));
+
+    pkt[16] = 0x00;
+    pkt[17] = 0x01;
+    pkt[18] = 0x81;
+    pkt[19] = 0x00;
+    EXPECT_FALSE(parsePacket(pkt.data(), 18, meta, out));
+}
+
+TEST_F(ParserExtendedTest, RejectsTruncatedSupportedAndUnsupportedLinkHeaders) {
+    std::array<uint8_t, 20> pkt{};
+    PacketMeta meta;
+    ParsedPacket out;
+
+    meta.link_type = PacketLinkType::Ethernet;
+    EXPECT_FALSE(parsePacket(pkt.data(), 13, meta, out));
+    meta.link_type = PacketLinkType::Raw;
+    EXPECT_FALSE(parsePacket(pkt.data(), 0, meta, out));
+    meta.link_type = PacketLinkType::NullLoopback;
+    EXPECT_FALSE(parsePacket(pkt.data(), 3, meta, out));
+    meta.link_type = PacketLinkType::Loopback;
+    EXPECT_FALSE(parsePacket(pkt.data(), 3, meta, out));
+    meta.link_type = PacketLinkType::LinuxCooked;
+    EXPECT_FALSE(parsePacket(pkt.data(), 15, meta, out));
+    meta.link_type = PacketLinkType::LinuxCookedV2;
+    EXPECT_FALSE(parsePacket(pkt.data(), 19, meta, out));
+    meta.link_type = PacketLinkType::Unsupported;
+    EXPECT_FALSE(parsePacket(pkt.data(), pkt.size(), meta, out));
+}
+
 TEST_F(ParserExtendedTest, ParsesIpv4Options) {
     std::array<uint8_t, 58> pkt{};
     createEthernetHeader(pkt.data(), 0x0800);
@@ -399,6 +451,30 @@ TEST_F(ParserExtendedTest, ParsesIpv6HopByHopExtensionBeforeTcp) {
     EXPECT_EQ(out.transport.dst_port, 443);
 }
 
+TEST_F(ParserExtendedTest, ParsesChainedIpv6ExtensionsBeforeTcp) {
+    std::array<uint8_t, 90> pkt{};
+    createEthernetHeader(pkt.data(), 0x86dd);
+    createIPv6Header(pkt.data() + 14, 0, "2001:db8::1", "2001:db8::2");
+    pkt[14 + 4] = 0;
+    pkt[14 + 5] = 36;
+    pkt[54] = 60;
+    pkt[55] = 0;
+    pkt[62] = 6;
+    pkt[63] = 0;
+    pkt[70] = 0x01;
+    pkt[71] = 0xbb;
+    pkt[72] = 0x00;
+    pkt[73] = 0x50;
+    pkt[82] = 0x50;
+
+    PacketMeta meta;
+    ParsedPacket out;
+    ASSERT_TRUE(parsePacket(pkt.data(), pkt.size(), meta, out));
+    EXPECT_EQ(out.network.protocol, 6);
+    EXPECT_EQ(out.transport.src_port, 443);
+    EXPECT_EQ(out.transport.dst_port, 80);
+}
+
 TEST_F(ParserExtendedTest, HandlesIpv6FragmentHeader) {
     std::array<uint8_t, 82> pkt{};
     createEthernetHeader(pkt.data(), 0x86dd);
@@ -416,6 +492,40 @@ TEST_F(ParserExtendedTest, HandlesIpv6FragmentHeader) {
     EXPECT_TRUE(out.network.more_fragments);
 
     pkt[57] = 8;
+    EXPECT_FALSE(parsePacket(pkt.data(), pkt.size(), meta, out));
+}
+
+TEST_F(ParserExtendedTest, RejectsTruncatedIpv6ExtensionAndFragmentHeaders) {
+    std::array<uint8_t, 62> pkt{};
+    createEthernetHeader(pkt.data(), 0x86dd);
+    createIPv6Header(pkt.data() + 14, 0, "2001:db8::1", "2001:db8::2");
+    pkt[14 + 4] = 0;
+    pkt[14 + 5] = 7;
+
+    PacketMeta meta;
+    ParsedPacket out;
+    EXPECT_FALSE(parsePacket(pkt.data(), 14 + 40 + 7, meta, out));
+
+    pkt[14 + 6] = 44;
+    EXPECT_FALSE(parsePacket(pkt.data(), 14 + 40 + 7, meta, out));
+}
+
+TEST_F(ParserExtendedTest, RejectsIpv6ExtensionChainsBeyondLimit) {
+    constexpr size_t extension_count = 9;
+    std::array<uint8_t, 14 + 40 + extension_count * 8 + 20> pkt{};
+    createEthernetHeader(pkt.data(), 0x86dd);
+    createIPv6Header(pkt.data() + 14, 0, "2001:db8::1", "2001:db8::2");
+    const uint16_t payload_size = static_cast<uint16_t>(extension_count * 8 + 20);
+    pkt[18] = static_cast<uint8_t>(payload_size >> 8);
+    pkt[19] = static_cast<uint8_t>(payload_size & 0xff);
+    for (size_t i = 0; i < extension_count; ++i) {
+        const size_t offset = 54 + i * 8;
+        pkt[offset] = i + 1 == extension_count ? 6 : 0;
+        pkt[offset + 1] = 0;
+    }
+
+    PacketMeta meta;
+    ParsedPacket out;
     EXPECT_FALSE(parsePacket(pkt.data(), pkt.size(), meta, out));
 }
 

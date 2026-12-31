@@ -1,8 +1,67 @@
 #include <gtest/gtest.h>
+#include <pcap/pcap.h>
 #include <filesystem>
 #include <thread>
 #include <chrono>
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <vector>
+#include "core/Parser.h"
 #include "net/PcapAdapter.h"
+
+namespace {
+
+struct TemporaryPcap {
+    std::filesystem::path path =
+        std::filesystem::temp_directory_path() /
+        ("netnet-linktype-" + std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count()) + ".pcap");
+
+    ~TemporaryPcap() {
+        std::error_code error;
+        std::filesystem::remove(path, error);
+    }
+};
+
+bool writeOfflinePcap(
+    const std::filesystem::path& path,
+    int link_type,
+    const std::vector<uint8_t>& packet,
+    uint32_t original_length = 0) {
+    pcap_t* dead = pcap_open_dead(link_type, 65535);
+    if (dead == nullptr) return false;
+
+    pcap_dumper_t* dumper = pcap_dump_open(dead, path.string().c_str());
+    if (dumper == nullptr) {
+        pcap_close(dead);
+        return false;
+    }
+
+    pcap_pkthdr header{};
+    header.ts.tv_sec = 1700000000;
+    header.caplen = static_cast<bpf_u_int32>(packet.size());
+    header.len = original_length == 0
+        ? header.caplen
+        : static_cast<bpf_u_int32>(original_length);
+    pcap_dump(reinterpret_cast<u_char*>(dumper), &header, packet.data());
+    pcap_dump_close(dumper);
+    pcap_close(dead);
+    return true;
+}
+
+std::vector<uint8_t> ethernetIpv4Packet() {
+    std::vector<uint8_t> packet(14 + 20, 0);
+    packet[12] = 0x08;
+    packet[13] = 0x00;
+    packet[14] = 0x45;
+    packet[16] = 0;
+    packet[17] = 20;
+    packet[23] = 253;
+    return packet;
+}
+
+} // namespace
 
 // =================================
 // Test suite
@@ -457,4 +516,92 @@ TEST(PcapAdapterExtendedTest, PropagatesOfflineCaptureLinkType) {
 
     EXPECT_EQ(packets.load(), 128);
     EXPECT_EQ(link_type.load(), static_cast<int>(PacketLinkType::Ethernet));
+}
+
+TEST(PcapAdapterExtendedTest, OfflinePcapSupportsAndPropagatesRawLinkType) {
+#ifdef DLT_RAW
+    TemporaryPcap pcap_file;
+    std::vector<uint8_t> packet(20, 0);
+    packet[0] = 0x45;
+    packet[2] = 0;
+    packet[3] = 20;
+    packet[9] = 253;
+    ASSERT_TRUE(writeOfflinePcap(pcap_file.path, DLT_RAW, packet));
+
+    PcapAdapter::Options opts;
+    opts.iface_or_file = pcap_file.path.string();
+    opts.read_offline = true;
+    PcapAdapter adapter(opts);
+
+    std::mutex mutex;
+    std::condition_variable condition;
+    bool received = false;
+    PacketLinkType observed_link_type = PacketLinkType::Unsupported;
+    adapter.startCapture([&](const PacketMeta& meta, const uint8_t*, size_t) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            observed_link_type = meta.link_type;
+            received = true;
+        }
+        condition.notify_one();
+    });
+
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        ASSERT_TRUE(condition.wait_for(lock, std::chrono::seconds(2), [&] {
+            return received;
+        }));
+    }
+    adapter.stopCapture();
+    EXPECT_EQ(observed_link_type, PacketLinkType::Raw);
+#else
+    GTEST_SKIP() << "libpcap does not define DLT_RAW on this platform";
+#endif
+}
+
+TEST(PcapAdapterExtendedTest, OfflinePcapRejectsUnsupportedLinkType) {
+    TemporaryPcap pcap_file;
+    ASSERT_TRUE(writeOfflinePcap(pcap_file.path, 147, ethernetIpv4Packet()));
+
+    PcapAdapter::Options opts;
+    opts.iface_or_file = pcap_file.path.string();
+    opts.read_offline = true;
+    PcapAdapter adapter(opts);
+
+    EXPECT_THROW(adapter.startCapture([](const PacketMeta&, const uint8_t*, size_t) {}),
+                 std::runtime_error);
+}
+
+TEST(PcapAdapterExtendedTest, OfflineTruncatedEthernetFrameIsRejectedByParser) {
+    TemporaryPcap pcap_file;
+    const std::vector<uint8_t> truncated_frame(13, 0);
+    ASSERT_TRUE(writeOfflinePcap(pcap_file.path, DLT_EN10MB, truncated_frame, 60));
+
+    PcapAdapter::Options opts;
+    opts.iface_or_file = pcap_file.path.string();
+    opts.read_offline = true;
+    PcapAdapter adapter(opts);
+
+    std::mutex mutex;
+    std::condition_variable condition;
+    bool rejected_truncated_packet = false;
+    adapter.startCapture([&](const PacketMeta& meta, const uint8_t* data, size_t length) {
+        ParsedPacket parsed;
+        const bool accepted = parsePacket(data, length, meta, parsed);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            rejected_truncated_packet =
+                !accepted && meta.cap_len == 13 && meta.orig_len == 60;
+        }
+        condition.notify_one();
+    });
+
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        ASSERT_TRUE(condition.wait_for(lock, std::chrono::seconds(2), [&] {
+            return rejected_truncated_packet;
+        }));
+    }
+    adapter.stopCapture();
+    EXPECT_TRUE(rejected_truncated_packet);
 }
