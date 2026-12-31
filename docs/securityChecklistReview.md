@@ -54,3 +54,9 @@
 
 - [✅] Integration tests cover authorized and unauthorized access.
 - [✅] Tests cover reload, start, stop, and metrics endpoints.
+
+## Health telemetry
+
+- The authenticated `/api/system-health` endpoint exposes aggregate capture and packet-pipeline counts only; it does not expose packet payloads or addresses.
+- Pipeline counters exist in memory for the daemon lifetime and are not persisted; stopping or restarting the daemon deletes them.
+- The endpoint follows the configured API bind address and existing authentication. The API has no built-in TLS, so keep it loopback-bound or protect any non-loopback deployment with an authenticated TLS-terminating front end.
